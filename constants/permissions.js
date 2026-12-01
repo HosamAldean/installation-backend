@@ -160,6 +160,11 @@ export const PERMISSIONS = Object.freeze({
     // HR_REPORTS_* since this controls a company-wide feature switch, not
     // a view into other employees' requests/reports.
     HR_PAYSLIP_VISIBILITY_MANAGE: 'hr.payslip_visibility_manage',
+    // Employee Details page + monthly salary advance list (كشف السلف) and
+    // its reports (routes/hrEmployees.js). View = see the page/reports;
+    // Edit = change group/limit/bank loan and the monthly amounts.
+    HR_EMPLOYEE_PROFILES: 'hr.employee_profiles',
+    HR_EMPLOYEE_PROFILES_EDIT: 'hr.employee_profiles_edit',
 
     // Lookups (routes/lookups.js) -- VIEW only. Editing reference data
     // stays hardcoded admin-only (authorizeRoles('admin')), not migrated
@@ -385,6 +390,8 @@ export const PERMISSION_GROUPS = [
             { key: PERMISSIONS.HR_REPORTS_VISITS, labelKey: 'hrReportsVisits' },
             { key: PERMISSIONS.HR_ITTIHAD_ATTENDANCE, labelKey: 'hrIttihadAttendance' },
             { key: PERMISSIONS.HR_PAYSLIP_VISIBILITY_MANAGE, labelKey: 'hrPayslipVisibilityManage' },
+            { key: PERMISSIONS.HR_EMPLOYEE_PROFILES, labelKey: 'hrEmployeeProfiles' },
+            { key: PERMISSIONS.HR_EMPLOYEE_PROFILES_EDIT, labelKey: 'hrEmployeeProfilesEdit' },
         ],
     },
     {

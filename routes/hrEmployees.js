@@ -1,0 +1,567 @@
+// backend/routes/hrEmployees.js
+// Employee Details page (ملف الموظف) + monthly salary advance list
+// (كشف السلف) + its reports. Replaces HR's Excel workbook sheets
+// Employees_Master (group), Advances_Loan_Flags, the 7 monthly group sheets
+// and "Dashboard السلف".
+//
+// Data sources:
+//   - ERP (SQL Server), READ-ONLY: name, company, department, job, hire date,
+//     work status, salary bank (PayEmp / Pay_Job / Pay_BankTransfer / Banks)
+//     and this month's MD (cash advance) deductions (Pay_AlddTrans).
+//   - App tables (MySQL, sequelizeUtf8): HrEmployeeProfiles (group, advance
+//     limit, external bank loan) and HrMonthlyAdvances (the monthly list).
+// Nothing here ever writes to the ERP. Salary and IBAN are deliberately not
+// read at all.
+import express from "express";
+import { Op } from "sequelize";
+import { withSqlRetry } from "../config/db.js";
+import { authenticateToken } from "../middleware/auth.js";
+import { requirePermission, blockGmWrites } from "../middleware/permissions.js";
+import { PERMISSIONS } from "../constants/permissions.js";
+import { HrEmployeeProfile } from "../models/HrEmployeeProfile.js";
+import { HrMonthlyAdvance } from "../models/HrMonthlyAdvance.js";
+import {
+    HR_ADVANCE_GROUPS,
+    SAFWA_LOAN_LIMIT,
+    DEFAULT_ADVANCE_LIMIT,
+    MAX_ADVANCE_LIMIT,
+    isSafwaBank,
+    safwaCapApplies,
+    effectiveLimit,
+    isValidMonth,
+    previousMonth,
+    monthRange,
+    roundMoney,
+} from "../utils/hrAdvanceRules.js";
+
+const router = express.Router();
+const VIEW = requirePermission(PERMISSIONS.HR_EMPLOYEE_PROFILES);
+const EDIT = requirePermission(PERMISSIONS.HR_EMPLOYEE_PROFILES_EDIT);
+
+// ------------------------------------------------------------------
+// ERP helpers (read-only)
+// ------------------------------------------------------------------
+
+// PayEmp.WPlaceDesc = org levels separated by runs of 2+ spaces, most
+// specific last (see utils/employeeLookup.js). The last level is the
+// department HR uses in its sheets.
+function lastOrgLevel(wPlaceDesc) {
+    if (!wPlaceDesc) return null;
+    const levels = String(wPlaceDesc).split(/\s{2,}/).map((s) => s.trim()).filter(Boolean);
+    return levels.at(-1) ?? null;
+}
+
+const ERP_CACHE_MS = 60 * 1000;
+let erpCache = { at: 0, rows: null };
+
+// Every ERP employee (active and not), keyed by empNo. Active Emp_num is
+// unique across companies (verified live 2026-12-01); for the 3 historic
+// duplicates the active row wins.
+async function loadErpEmployees({ fresh = false } = {}) {
+    if (!fresh && erpCache.rows && Date.now() - erpCache.at < ERP_CACHE_MS) return erpCache.rows;
+    const result = await withSqlRetry("erp", (pool) => pool.request().query(`
+        SELECT e.Comp_num, e.Emp_num, e.EmpName, e.EmpEngName, e.Work_status, e.Apt_Date,
+               e.Work_place, e.WPlaceDesc, j.job_Desc, b.Bank_code, bk.BnkDesc
+        FROM dbo.PayEmp e
+        LEFT JOIN dbo.Pay_Job j ON e.Job_code = j.job_code AND j.Comp_num = e.Comp_num
+        LEFT JOIN dbo.Pay_BankTransfer b ON b.CompNo = e.Comp_num AND b.EmpNo = e.Emp_num
+        LEFT JOIN dbo.Banks bk ON bk.BnkNo = b.Bank_code
+    `));
+    const map = new Map();
+    for (const r of result.recordset) {
+        const empNo = Number(r.Emp_num);
+        const active = r.Work_status === true || r.Work_status === 1 || r.Work_status === "1";
+        const prev = map.get(empNo);
+        if (prev && prev.erpActive && !active) continue;
+        map.set(empNo, {
+            empNo,
+            compNum: Number(r.Comp_num),
+            nameAr: r.EmpName ? String(r.EmpName).trim() : null,
+            nameEn: r.EmpEngName ? String(r.EmpEngName).trim() : null,
+            erpActive: active,
+            hireDate: r.Apt_Date || null,
+            workPlace: r.Work_place ?? null,
+            department: lastOrgLevel(r.WPlaceDesc),
+            job: r.job_Desc ? String(r.job_Desc).trim() : null,
+            salaryBank: r.BnkDesc ? String(r.BnkDesc).trim() : null,
+        });
+    }
+    erpCache = { at: Date.now(), rows: map };
+    return map;
+}
+
+// MD (cash advance) deductions per empNo for one month. The ERP only keeps
+// the current payroll month in Pay_AlddTrans, so older months come back
+// empty -- callers report that as "ERP data not available".
+async function loadErpMd(month) {
+    const { from, to } = monthRange(month);
+    const result = await withSqlRetry("erp", (pool) => pool.request()
+        .input("from", from)
+        .input("to", to)
+        .query(`
+            SELECT EmpNo, SUM(Aldd_amount) AS amount
+            FROM dbo.Pay_AlddTrans
+            WHERE Aldd_code = 'MD' AND Aldd_start_date >= @from AND Aldd_start_date < @to
+            GROUP BY EmpNo
+        `));
+    const map = new Map();
+    for (const r of result.recordset) map.set(Number(r.EmpNo), roundMoney(r.amount));
+    return map;
+}
+
+// ------------------------------------------------------------------
+// Shaping
+// ------------------------------------------------------------------
+
+function profileFields(p) {
+    if (!p) {
+        return {
+            hasProfile: false,
+            groupName: null,
+            advanceLimit: DEFAULT_ADVANCE_LIMIT,
+            loanActive: false,
+            loanBank: null,
+            loanNote: null,
+            loanInAdvanceList: true,
+            notes: null,
+            safwaCap: false,
+            effectiveLimit: DEFAULT_ADVANCE_LIMIT,
+            profileUpdatedAt: null,
+        };
+    }
+    return {
+        hasProfile: true,
+        groupName: p.groupName,
+        advanceLimit: roundMoney(p.advanceLimit),
+        loanActive: !!p.loanActive,
+        loanBank: p.loanBank,
+        loanNote: p.loanNote,
+        loanInAdvanceList: p.loanInAdvanceList !== false,
+        notes: p.notes,
+        safwaCap: safwaCapApplies(p),
+        effectiveLimit: effectiveLimit(p),
+        profileUpdatedAt: p.updatedAt,
+    };
+}
+
+function employeeRow(erp, profile) {
+    if (erp) {
+        return {
+            empNo: erp.empNo,
+            inErp: true,
+            compNum: erp.compNum,
+            name: erp.nameAr || erp.nameEn || null,
+            nameEn: erp.nameEn,
+            active: erp.erpActive,
+            hireDate: erp.hireDate,
+            department: erp.department,
+            job: erp.job,
+            salaryBank: erp.salaryBank,
+            ...profileFields(profile),
+        };
+    }
+    return {
+        empNo: profile.empNo,
+        inErp: false,
+        compNum: null,
+        name: profile.manualName,
+        nameEn: null,
+        active: profile.manualActive !== false,
+        hireDate: null,
+        department: profile.manualDepartment,
+        job: null,
+        salaryBank: null,
+        ...profileFields(profile),
+    };
+}
+
+// All employees the HR pages show: every active ERP employee, plus anyone
+// with a profile (manual employees, and ERP employees who have since left
+// so their history stays visible).
+async function loadAllEmployees() {
+    const [erp, profiles] = await Promise.all([loadErpEmployees(), HrEmployeeProfile.findAll()]);
+    const byEmp = new Map(profiles.map((p) => [p.empNo, p]));
+    const rows = [];
+    for (const e of erp.values()) {
+        const p = byEmp.get(e.empNo);
+        if (e.erpActive || p) rows.push(employeeRow(e, p));
+    }
+    for (const p of profiles) {
+        if (!erp.has(p.empNo)) rows.push(employeeRow(null, p));
+    }
+    rows.sort((a, b) => a.empNo - b.empNo);
+    return rows;
+}
+
+function parseEmpNo(v) {
+    const n = Number(v);
+    return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function cleanStr(v, max) {
+    if (v === undefined) return undefined;
+    if (v === null) return null;
+    const s = String(v).trim();
+    return s ? s.slice(0, max) : null;
+}
+
+// Validates + normalises the editable profile fields. Returns { values } or
+// { error }.
+function validateProfileInput(body, existing) {
+    const values = {};
+    if (body.groupName !== undefined) {
+        const g = cleanStr(body.groupName, 50);
+        if (g !== null && !HR_ADVANCE_GROUPS.includes(g)) return { error: "Unknown group" };
+        values.groupName = g;
+    }
+    if (body.advanceLimit !== undefined) {
+        const n = Number(body.advanceLimit);
+        if (!Number.isFinite(n) || n < 0 || n > MAX_ADVANCE_LIMIT) return { error: `Advance limit must be 0-${MAX_ADVANCE_LIMIT}` };
+        values.advanceLimit = roundMoney(n);
+    }
+    if (body.loanActive !== undefined) values.loanActive = !!body.loanActive;
+    if (body.loanInAdvanceList !== undefined) values.loanInAdvanceList = !!body.loanInAdvanceList;
+    const loanBank = cleanStr(body.loanBank, 100);
+    if (loanBank !== undefined) values.loanBank = loanBank;
+    const loanNote = cleanStr(body.loanNote, 255);
+    if (loanNote !== undefined) values.loanNote = loanNote;
+    if (body.notes !== undefined) values.notes = body.notes === null ? null : String(body.notes).slice(0, 4000);
+
+    // HR rule: Safwa loan => limit can't go above SAFWA_LOAN_LIMIT.
+    const merged = { ...(existing ? existing.get({ plain: true }) : { advanceLimit: DEFAULT_ADVANCE_LIMIT, loanInAdvanceList: true }), ...values };
+    if (safwaCapApplies(merged) && Number(merged.advanceLimit) > SAFWA_LOAN_LIMIT) {
+        return { error: `Employees with an active Safwa Islamic Bank loan can't have a limit above ${SAFWA_LOAN_LIMIT} JOD`, code: "safwa_cap" };
+    }
+    return { values };
+}
+
+// ------------------------------------------------------------------
+// Employees
+// ------------------------------------------------------------------
+
+router.get("/meta", authenticateToken, VIEW, (req, res) => {
+    res.json({
+        success: true,
+        groups: HR_ADVANCE_GROUPS,
+        safwaLoanLimit: SAFWA_LOAN_LIMIT,
+        defaultAdvanceLimit: DEFAULT_ADVANCE_LIMIT,
+        maxAdvanceLimit: MAX_ADVANCE_LIMIT,
+    });
+});
+
+router.get("/", authenticateToken, VIEW, async (req, res) => {
+    try {
+        const rows = await loadAllEmployees();
+        res.json({ success: true, employees: rows });
+    } catch (err) {
+        console.error("❌ HR EMPLOYEES LIST ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load employees" });
+    }
+});
+
+// Add someone who is not on the ERP payroll (buses, security).
+router.post("/manual", authenticateToken, EDIT, blockGmWrites, async (req, res) => {
+    try {
+        const empNo = parseEmpNo(req.body?.empNo);
+        const name = cleanStr(req.body?.name, 150);
+        if (!empNo || !name) return res.status(400).json({ success: false, message: "Employee number and name are required" });
+        const erp = await loadErpEmployees({ fresh: true });
+        if (erp.has(empNo)) return res.status(409).json({ success: false, message: "This employee number exists in the ERP; edit that employee instead" });
+        if (await HrEmployeeProfile.findOne({ where: { empNo } })) return res.status(409).json({ success: false, message: "This employee number already exists" });
+        const { values, error } = validateProfileInput(req.body || {}, null);
+        if (error) return res.status(400).json({ success: false, message: error });
+        const p = await HrEmployeeProfile.create({
+            advanceLimit: DEFAULT_ADVANCE_LIMIT,
+            ...values,
+            empNo,
+            inErp: false,
+            manualName: name,
+            manualDepartment: cleanStr(req.body?.department, 150) ?? null,
+            manualActive: true,
+            updatedByUserId: req.user.userId ?? null,
+        });
+        res.json({ success: true, employee: employeeRow(null, p) });
+    } catch (err) {
+        console.error("❌ HR EMPLOYEE MANUAL ADD ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to add employee" });
+    }
+});
+
+router.get("/:empNo", authenticateToken, VIEW, async (req, res) => {
+    const empNo = parseEmpNo(req.params.empNo);
+    if (!empNo) return res.status(400).json({ success: false, message: "Invalid employee number" });
+    try {
+        const [erp, profile] = await Promise.all([loadErpEmployees(), HrEmployeeProfile.findOne({ where: { empNo } })]);
+        const e = erp.get(empNo);
+        if (!e && !profile) return res.status(404).json({ success: false, message: "Employee not found" });
+        const advances = await HrMonthlyAdvance.findAll({ where: { empNo }, order: [["month", "DESC"]], limit: 24 });
+        let erpMdThisMonth = null;
+        if (e) {
+            const now = new Date();
+            const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+            const md = await loadErpMd(month);
+            erpMdThisMonth = { month, amount: md.get(empNo) ?? 0 };
+        }
+        res.json({
+            success: true,
+            employee: employeeRow(e || null, profile),
+            advances: advances.map((a) => ({ month: a.month, amount: roundMoney(a.amount), groupName: a.groupName, note: a.note, updatedAt: a.updatedAt })),
+            erpMdThisMonth,
+        });
+    } catch (err) {
+        console.error("❌ HR EMPLOYEE DETAIL ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load employee" });
+    }
+});
+
+router.put("/:empNo/profile", authenticateToken, EDIT, blockGmWrites, async (req, res) => {
+    const empNo = parseEmpNo(req.params.empNo);
+    if (!empNo) return res.status(400).json({ success: false, message: "Invalid employee number" });
+    try {
+        const erp = await loadErpEmployees();
+        const e = erp.get(empNo);
+        let profile = await HrEmployeeProfile.findOne({ where: { empNo } });
+        if (!e && !profile) return res.status(404).json({ success: false, message: "Employee not found" });
+        const { values, error, code } = validateProfileInput(req.body || {}, profile);
+        if (error) return res.status(400).json({ success: false, message: error, code });
+        if (profile && !profile.inErp) {
+            const name = cleanStr(req.body?.name, 150);
+            if (name) values.manualName = name;
+            const dept = cleanStr(req.body?.department, 150);
+            if (dept !== undefined) values.manualDepartment = dept;
+            if (req.body?.active !== undefined) values.manualActive = !!req.body.active;
+        }
+        values.updatedByUserId = req.user.userId ?? null;
+        if (profile) await profile.update(values);
+        else profile = await HrEmployeeProfile.create({ advanceLimit: DEFAULT_ADVANCE_LIMIT, ...values, empNo, inErp: true });
+        res.json({ success: true, employee: employeeRow(e || null, profile) });
+    } catch (err) {
+        console.error("❌ HR EMPLOYEE PROFILE SAVE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to save" });
+    }
+});
+
+// ------------------------------------------------------------------
+// Monthly advance list (كشف السلف)
+// ------------------------------------------------------------------
+
+// Who belongs on a month's list: active employees with a group, plus anyone
+// who already has a saved row for that month (so a past list never loses
+// people who later left or changed group).
+async function buildMonthRows(month) {
+    const [employees, saved, erpMd] = await Promise.all([
+        loadAllEmployees(),
+        HrMonthlyAdvance.findAll({ where: { month } }),
+        loadErpMd(month),
+    ]);
+    const savedBy = new Map(saved.map((s) => [s.empNo, s]));
+    const rows = [];
+    for (const e of employees) {
+        const s = savedBy.get(e.empNo);
+        if (!s && !(e.active && e.groupName)) continue;
+        const amount = s ? roundMoney(s.amount) : 0;
+        rows.push({
+            empNo: e.empNo,
+            name: e.name,
+            inErp: e.inErp,
+            compNum: e.compNum,
+            active: e.active,
+            department: e.department,
+            groupName: s?.groupName || e.groupName,
+            amount,
+            saved: !!s,
+            note: s?.note ?? null,
+            effectiveLimit: e.effectiveLimit,
+            safwaCap: e.safwaCap,
+            loanActive: e.loanActive,
+            loanBank: e.loanBank,
+            overLimit: amount > e.effectiveLimit,
+            erpAmount: e.inErp ? (erpMd.get(e.empNo) ?? 0) : null,
+        });
+    }
+    const groupOrder = (g) => { const i = HR_ADVANCE_GROUPS.indexOf(g); return i === -1 ? 99 : i; };
+    rows.sort((a, b) => groupOrder(a.groupName) - groupOrder(b.groupName) || a.empNo - b.empNo);
+    return { rows, erpAvailable: erpMd.size > 0 };
+}
+
+router.get("/advances/month", authenticateToken, VIEW, async (req, res) => {
+    const month = String(req.query.month || "");
+    if (!isValidMonth(month)) return res.status(400).json({ success: false, message: "month must be YYYY-MM" });
+    try {
+        const { rows, erpAvailable } = await buildMonthRows(month);
+        res.json({ success: true, month, groups: HR_ADVANCE_GROUPS, rows, erpAvailable });
+    } catch (err) {
+        console.error("❌ HR ADVANCES MONTH ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load the advance list" });
+    }
+});
+
+// Bulk save amounts for a month: body { rows: [{ empNo, amount, note? }] }.
+// All-or-nothing: any amount above the employee's limit rejects the save
+// and lists the offenders.
+router.put("/advances/month", authenticateToken, EDIT, blockGmWrites, async (req, res) => {
+    const month = String(req.query.month || req.body?.month || "");
+    if (!isValidMonth(month)) return res.status(400).json({ success: false, message: "month must be YYYY-MM" });
+    const input = Array.isArray(req.body?.rows) ? req.body.rows : null;
+    if (!input || input.length === 0) return res.status(400).json({ success: false, message: "No rows to save" });
+    if (input.length > 2000) return res.status(400).json({ success: false, message: "Too many rows" });
+    try {
+        const employees = await loadAllEmployees();
+        const byEmp = new Map(employees.map((e) => [e.empNo, e]));
+        const errors = [];
+        const clean = [];
+        for (const r of input) {
+            const empNo = parseEmpNo(r?.empNo);
+            const amount = Number(r?.amount);
+            const e = empNo ? byEmp.get(empNo) : null;
+            if (!e) { errors.push({ empNo: r?.empNo ?? null, message: "Unknown employee" }); continue; }
+            if (!Number.isFinite(amount) || amount < 0) { errors.push({ empNo, message: "Invalid amount" }); continue; }
+            if (amount > e.effectiveLimit) {
+                errors.push({ empNo, name: e.name, amount, limit: e.effectiveLimit, safwaCap: e.safwaCap, message: e.safwaCap ? `Safwa loan: max ${SAFWA_LOAN_LIMIT} JOD` : `Above limit (${e.effectiveLimit} JOD)` });
+                continue;
+            }
+            clean.push({ empNo, amount: roundMoney(amount), note: cleanStr(r?.note, 255) ?? null, groupName: e.groupName });
+        }
+        if (errors.length) return res.status(400).json({ success: false, message: "Some amounts are not allowed", errors });
+
+        const existing = await HrMonthlyAdvance.findAll({ where: { month, empNo: { [Op.in]: clean.map((c) => c.empNo) } } });
+        const existingBy = new Map(existing.map((x) => [x.empNo, x]));
+        const userId = req.user.userId ?? null;
+        let created = 0, updated = 0;
+        await HrMonthlyAdvance.sequelize.transaction(async (t) => {
+            for (const c of clean) {
+                const x = existingBy.get(c.empNo);
+                if (x) {
+                    if (roundMoney(x.amount) !== c.amount || (x.note ?? null) !== c.note) {
+                        await x.update({ amount: c.amount, note: c.note, updatedByUserId: userId }, { transaction: t });
+                        updated++;
+                    }
+                } else {
+                    await HrMonthlyAdvance.create({ month, empNo: c.empNo, groupName: c.groupName, amount: c.amount, note: c.note, updatedByUserId: userId }, { transaction: t });
+                    created++;
+                }
+            }
+        });
+        res.json({ success: true, created, updated });
+    } catch (err) {
+        console.error("❌ HR ADVANCES SAVE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to save the advance list" });
+    }
+});
+
+// Dashboard السلف: per group, this month vs last month.
+router.get("/advances/dashboard", authenticateToken, VIEW, async (req, res) => {
+    const month = String(req.query.month || "");
+    if (!isValidMonth(month)) return res.status(400).json({ success: false, message: "month must be YYYY-MM" });
+    try {
+        const prev = previousMonth(month);
+        const [{ rows }, prevRows, employees] = await Promise.all([
+            buildMonthRows(month),
+            HrMonthlyAdvance.findAll({ where: { month: prev } }),
+            loadAllEmployees(),
+        ]);
+        const summarize = (list, amountOf) => {
+            const out = {};
+            for (const g of [...HR_ADVANCE_GROUPS, null]) out[g ?? ""] = { employees: 0, withAdvance: 0, total: 0 };
+            for (const r of list) {
+                const k = HR_ADVANCE_GROUPS.includes(r.groupName) ? r.groupName : "";
+                const a = amountOf(r);
+                out[k].employees++;
+                if (a > 0) { out[k].withAdvance++; out[k].total = roundMoney(out[k].total + a); }
+            }
+            return out;
+        };
+        const cur = summarize(rows, (r) => r.amount);
+        const old = summarize(prevRows, (r) => roundMoney(r.amount));
+        const groups = [...HR_ADVANCE_GROUPS, ""].map((g) => ({
+            groupName: g || null,
+            employees: cur[g].employees,
+            withAdvance: cur[g].withAdvance,
+            total: cur[g].total,
+            prevWithAdvance: old[g].withAdvance,
+            prevTotal: old[g].total,
+            diffTotal: roundMoney(cur[g].total - old[g].total),
+            diffWithAdvance: cur[g].withAdvance - old[g].withAdvance,
+        })).filter((g) => g.groupName || g.employees || g.prevWithAdvance);
+        const sum = (k) => groups.reduce((s, g) => roundMoney(s + g[k]), 0);
+        res.json({
+            success: true,
+            month,
+            previousMonth: prev,
+            groups,
+            totals: {
+                employees: sum("employees"), withAdvance: sum("withAdvance"), total: sum("total"),
+                prevWithAdvance: sum("prevWithAdvance"), prevTotal: sum("prevTotal"),
+                diffTotal: sum("diffTotal"), diffWithAdvance: sum("diffWithAdvance"),
+            },
+            safwaLoans: employees.filter((e) => e.active && e.safwaCap).length,
+            saved: rows.some((r) => r.saved),
+        });
+    } catch (err) {
+        console.error("❌ HR ADVANCES DASHBOARD ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load the dashboard" });
+    }
+});
+
+// Bank loans list (replaces Advances_Loan_Flags).
+router.get("/reports/loans", authenticateToken, VIEW, async (req, res) => {
+    try {
+        const rows = (await loadAllEmployees()).filter((e) => e.loanActive || e.loanBank);
+        const byBank = {};
+        for (const r of rows) {
+            const k = r.loanBank || "-";
+            byBank[k] = byBank[k] || { bank: k, total: 0, active: 0, safwa: isSafwaBank(k) };
+            byBank[k].total++;
+            if (r.loanActive && r.active) byBank[k].active++;
+        }
+        res.json({ success: true, rows, byBank: Object.values(byBank).sort((a, b) => b.total - a.total) });
+    } catch (err) {
+        console.error("❌ HR LOANS REPORT ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load loans" });
+    }
+});
+
+// Rule check: everything HR should look at before the list goes to finance.
+router.get("/reports/rule-check", authenticateToken, VIEW, async (req, res) => {
+    const month = String(req.query.month || "");
+    if (!isValidMonth(month)) return res.status(400).json({ success: false, message: "month must be YYYY-MM" });
+    try {
+        const [{ rows }, employees] = await Promise.all([buildMonthRows(month), loadAllEmployees()]);
+        const pick = (r) => ({ empNo: r.empNo, name: r.name, groupName: r.groupName, department: r.department, amount: r.amount ?? null, effectiveLimit: r.effectiveLimit, loanBank: r.loanBank ?? null });
+        res.json({
+            success: true,
+            month,
+            safwaOverCap: rows.filter((r) => r.safwaCap && r.amount > SAFWA_LOAN_LIMIT).map(pick),
+            overLimit: rows.filter((r) => r.overLimit && !(r.safwaCap && r.amount > SAFWA_LOAN_LIMIT)).map(pick),
+            noGroup: employees.filter((e) => e.active && !e.groupName && [1, 2, 3].includes(e.compNum)).map(pick),
+            inactiveWithAmount: rows.filter((r) => !r.active && r.amount > 0).map(pick),
+        });
+    } catch (err) {
+        console.error("❌ HR RULE CHECK ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to run the rule check" });
+    }
+});
+
+// ERP check: the app's list vs the ERP MD deductions for the month.
+router.get("/reports/erp-check", authenticateToken, VIEW, async (req, res) => {
+    const month = String(req.query.month || "");
+    if (!isValidMonth(month)) return res.status(400).json({ success: false, message: "month must be YYYY-MM" });
+    try {
+        const [{ rows, erpAvailable }, erpMd, erp] = await Promise.all([buildMonthRows(month), loadErpMd(month), loadErpEmployees()]);
+        const listed = new Set(rows.map((r) => r.empNo));
+        const differences = rows
+            .filter((r) => r.inErp && roundMoney(r.amount) !== roundMoney(r.erpAmount ?? 0))
+            .map((r) => ({ empNo: r.empNo, name: r.name, groupName: r.groupName, appAmount: r.amount, erpAmount: r.erpAmount ?? 0 }));
+        const erpOnly = [...erpMd.entries()]
+            .filter(([empNo, amt]) => !listed.has(empNo) && amt > 0)
+            .map(([empNo, amt]) => { const e = erp.get(empNo); return { empNo, name: e?.nameAr || e?.nameEn || null, compNum: e?.compNum ?? null, erpAmount: amt }; });
+        const notInErp = rows.filter((r) => !r.inErp && r.amount > 0).map((r) => ({ empNo: r.empNo, name: r.name, groupName: r.groupName, appAmount: r.amount }));
+        const matched = rows.filter((r) => r.inErp && roundMoney(r.amount) === roundMoney(r.erpAmount ?? 0) && r.amount > 0).length;
+        res.json({ success: true, month, erpAvailable, matched, differences, erpOnly, notInErp });
+    } catch (err) {
+        console.error("❌ HR ERP CHECK ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to run the ERP check" });
+    }
+});
+
+export default router;
