@@ -54,6 +54,6 @@ export const UPDATE_PAGE_URL = "https://app.petralu.net/update";
 // <strong>What's new:</strong> paragraph. Update both strings together
 // with the version bump above every time a new release goes live.
 export const WHATS_NEW_EN =
-    "New server address (app.petralu.net). HR: request your salary advance from the phone; the leave form counts your leave days automatically (Fridays, and your day-off Saturdays, are not counted) and approvers see the number of days. New: Chat with HR — send messages, photos or documents to HR from the employee portal (app.petralu.net), and get a phone notification when HR replies. Admins: Security & Audit screen. Location is sent less often to save battery.";
+    "Apply for the mid-month salary advance, and a new chat system with Personnel Affairs (HR).";
 export const WHATS_NEW_AR =
-    "عنوان خادم جديد (app.petralu.net). الموارد البشرية: طلب السلفة من الهاتف، ونموذج الإجازة يحسب عدد أيام الإجازة تلقائياً (لا تُحسب أيام الجمعة ولا السبت لمن عطلته السبت) ويظهر عدد الأيام للمعتمدين. جديد: مراسلة الموارد البشرية — أرسل رسائل وصوراً ومستندات للموارد البشرية من بوابة الموظف (app.petralu.net) وتصلك إشعارات على الهاتف عند الرد. للمسؤولين: شاشة الأمان والتدقيق. يتم إرسال الموقع بشكل أقل لتوفير البطارية.";
+    "التقديم لسلفة منتصف الشهر، وإضافة نظام محادثات مع شؤون الموظفين.";
