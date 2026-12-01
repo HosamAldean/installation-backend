@@ -6,8 +6,8 @@
 // find out a newer build exists. LATEST_VERSION_CODE must match the
 // versionCode actually baked into that APK (mobile/app.config.js's
 // android.versionCode).
-export const LATEST_VERSION_CODE = 10;
-export const LATEST_VERSION_NAME = "1.0.9";
+export const LATEST_VERSION_CODE = 11;
+export const LATEST_VERSION_NAME = "1.0.10";
 
 // Devices below this versionCode get a mandatory (non-dismissible) update
 // screen (HomeScreen) and, for any build new enough to report its version
@@ -17,7 +17,8 @@ export const LATEST_VERSION_NAME = "1.0.9";
 // tolerating older-but-still-supported versions. Lower this back below
 // LATEST_VERSION_CODE if a softer rollout (dismissible prompt only) is
 // ever wanted again for a specific release.
-export const MIN_SUPPORTED_VERSION_CODE = 10;
+// 1.0.10 published as a FORCED update 2026-12-01 (moves every phone to app.petralu.net before the 3 Dec server move).
+export const MIN_SUPPORTED_VERSION_CODE = 11;
 
 // Full devtunnel URL, not a relative path -- an OLD installed app may have
 // its own API_BASE_URL baked in as the LAN address (see mobile/src/
@@ -36,7 +37,8 @@ export const MIN_SUPPORTED_VERSION_CODE = 10;
 // the new file from the old one. Keep this per-version naming for every
 // future release: rename the built APK to
 // `petra-mobile-v${LATEST_VERSION_NAME}.apk` before `gh release upload`.
-export const DOWNLOAD_URL = "https://github.com/HosamAldean/petra-mobile-releases/releases/download/v1.0.9/petra-mobile-v1.0.9.apk";
+// Served by this backend (public/downloads) on the new domain; the same APK is also on GitHub release v1.0.10.
+export const DOWNLOAD_URL = "https://app.petralu.net/downloads/petra-mobile-v1.0.10.apk";
 
 // What actually gets handed to a person (push notification body, the
 // login-rejection response, the in-app update modal/toast) instead of
@@ -45,13 +47,13 @@ export const DOWNLOAD_URL = "https://github.com/HosamAldean/petra-mobile-release
 // download with no page, no version info, no "what do I do next"). This
 // points at GET /update instead, a small friendly HTML page (see index.js)
 // that explains what's happening and links to DOWNLOAD_URL itself.
-export const UPDATE_PAGE_URL = "https://petralu.duckdns.org:4000/update";
+export const UPDATE_PAGE_URL = "https://app.petralu.net/update";
 
 // "What's new" copy for the current LATEST_VERSION_NAME release (see
 // mobile/CHANGELOG.md), rendered by GET /update (index.js)'s inline
 // <strong>What's new:</strong> paragraph. Update both strings together
 // with the version bump above every time a new release goes live.
 export const WHATS_NEW_EN =
-    "Materials store on the phone: stock count, receive and send store transfers, write-offs, returns from a project, and issue by project. Every screen now works with or without a barcode. HR: daily visits report (form 10-35) and the second-approval stage on your requests.";
+    "New server address (app.petralu.net). HR: request your salary advance from the phone, and the leave form now counts your leave days (Fridays, and your day-off Saturdays, are not counted). Admins: Security & Audit screen. Location is sent less often to save battery.";
 export const WHATS_NEW_AR =
-    "مستودع المواد على الهاتف: الجرد، استلام وإرسال تحويلات المخازن، طلبات الإتلاف، إرجاع المواد من المشروع، والصرف حسب المشروع. كل الشاشات تعمل الآن مع الباركود أو بدونه. الموارد البشرية: تقرير الزيارات اليومية (نموذج 10-35) ومرحلة الموافقة الثانية في طلباتك.";
+    "عنوان خادم جديد (app.petralu.net). الموارد البشرية: طلب السلفة من الهاتف، ونموذج الإجازة يحسب عدد أيام الإجازة تلقائياً (لا تُحسب أيام الجمعة ولا السبت لمن عطلته السبت). للمسؤولين: شاشة الأمان والتدقيق. يتم إرسال الموقع بشكل أقل لتوفير البطارية.";
