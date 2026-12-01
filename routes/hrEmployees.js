@@ -21,6 +21,7 @@ import { PERMISSIONS } from "../constants/permissions.js";
 import { HrEmployeeProfile } from "../models/HrEmployeeProfile.js";
 import { HrMonthlyAdvance } from "../models/HrMonthlyAdvance.js";
 import { HrAdvanceMonth } from "../models/HrAdvanceMonth.js";
+import { HrAdvanceRequestSetting } from "../models/HrAdvanceRequestSetting.js";
 import { User } from "../models/User.js";
 import {
     HR_ADVANCE_GROUPS,
@@ -666,6 +667,118 @@ router.get("/reports/erp-check", authenticateToken, ADV_ERP, async (req, res) =>
     } catch (err) {
         console.error("❌ HR ERP CHECK ERROR:", err);
         res.status(500).json({ success: false, message: "Failed to run the ERP check" });
+    }
+});
+
+// ------------------------------------------------------------------
+// Employee self-service salary advance request (web portal + mobile).
+// No approval step (HR decision 2026-12-01): the employee's amount goes
+// straight into this month's list, up to their limit, while HR has the
+// feature switched on and the month is not approved (locked).
+// ------------------------------------------------------------------
+export const EMPLOYEE_REQUEST_NOTE = "Requested by employee";
+const EMPLOYEE_CANCEL_NOTE = "Cancelled by employee";
+
+async function getRequestSetting() {
+    let row = await HrAdvanceRequestSetting.findOne({ order: [["id", "ASC"]] });
+    if (!row) row = await HrAdvanceRequestSetting.create({ enabled: false });
+    return row;
+}
+
+// The current payroll month on the server clock (Jordan time).
+function serverMonth() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+// The caller's employee + eligibility for this month.
+async function loadMyAdvance(req) {
+    const empNo = parseEmpNo(req.user.assignedEmpNo);
+    const month = serverMonth();
+    const [setting, statusRow] = await Promise.all([getRequestSetting(), loadMonthStatus(month)]);
+    const base = { enabled: !!setting.enabled, month, locked: statusRow?.status === "approved" };
+    if (!empNo) return { ...base, eligible: false, reason: "no_employee" };
+    const erp = await loadErpEmployees();
+    const profile = await HrEmployeeProfile.findOne({ where: { empNo } });
+    const e = erp.get(empNo);
+    if (!e && !profile) return { ...base, empNo, eligible: false, reason: "not_on_list" };
+    const emp = employeeRow(e ?? null, profile);
+    const onList = emp.hasProfile && HR_ADVANCE_GROUPS.includes(emp.groupName);
+    const row = await HrMonthlyAdvance.findOne({ where: { month, empNo } });
+    const history = await HrMonthlyAdvance.findAll({ where: { empNo, month: { [Op.ne]: month } }, order: [["month", "DESC"]], limit: 6 });
+    return {
+        ...base,
+        empNo,
+        name: emp.name,
+        eligible: emp.active && onList,
+        reason: !emp.active ? "inactive" : onList ? null : "not_on_list",
+        limit: emp.effectiveLimit,
+        safwaCap: emp.safwaCap,
+        groupName: emp.groupName,
+        amount: row ? roundMoney(row.amount) : 0,
+        byEmployee: !!row && (row.note === EMPLOYEE_REQUEST_NOTE || row.note === EMPLOYEE_CANCEL_NOTE),
+        updatedAt: row?.updatedAt ?? null,
+        history: history.map((h) => ({ month: h.month, amount: roundMoney(h.amount) })),
+    };
+}
+
+// Any signed-in user: should the portal/mobile show the request at all?
+router.get("/advance-request/visibility", authenticateToken, async (req, res) => {
+    try {
+        res.json({ success: true, enabled: !!(await getRequestSetting()).enabled });
+    } catch (err) {
+        console.error("❌ ADVANCE REQUEST VISIBILITY ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load the setting" });
+    }
+});
+
+// HR on/off switch (hr.advance_requests_manage).
+router.put("/advance-request/visibility", authenticateToken, requirePermission(PERMISSIONS.HR_ADVANCE_REQUESTS_MANAGE), blockGmWrites, async (req, res) => {
+    try {
+        const row = await getRequestSetting();
+        await row.update({ enabled: !!req.body?.enabled, updatedByUserId: req.user.userId ?? null });
+        res.json({ success: true, enabled: row.enabled });
+    } catch (err) {
+        console.error("❌ ADVANCE REQUEST VISIBILITY SAVE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to save the setting" });
+    }
+});
+
+// The caller's own request for this month.
+router.get("/advance-request/mine", authenticateToken, async (req, res) => {
+    try {
+        res.json({ success: true, ...(await loadMyAdvance(req)) });
+    } catch (err) {
+        console.error("❌ MY ADVANCE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load your advance" });
+    }
+});
+
+// Set (amount > 0) or cancel (amount = 0) the caller's request for this month.
+router.put("/advance-request/mine", authenticateToken, async (req, res) => {
+    try {
+        const me = await loadMyAdvance(req);
+        if (!me.enabled) return res.status(403).json({ success: false, code: "disabled", message: "Salary advance requests are closed." });
+        if (me.locked) return res.status(409).json({ success: false, code: "month_approved", message: "This month's advance list is approved and closed." });
+        if (!me.eligible) return res.status(403).json({ success: false, code: me.reason, message: me.reason === "no_employee" ? "Your account isn't linked to a payroll record." : "You are not on the salary advance list. Please contact HR." });
+        const amount = Number(req.body?.amount);
+        if (!Number.isFinite(amount) || amount < 0) return res.status(400).json({ success: false, code: "invalid", message: "Invalid amount" });
+        if (amount > me.limit) return res.status(400).json({ success: false, code: me.safwaCap ? "safwa_cap" : "over_limit", limit: me.limit, message: `The most you can request is ${me.limit} JOD.` });
+        const value = roundMoney(amount);
+        let lockedMeanwhile = false;
+        await HrMonthlyAdvance.sequelize.transaction(async (t) => {
+            if ((await loadMonthStatus(me.month, { transaction: t, lock: t.LOCK.UPDATE }))?.status === "approved") { lockedMeanwhile = true; return; }
+            const row = await HrMonthlyAdvance.findOne({ where: { month: me.month, empNo: me.empNo }, transaction: t, lock: t.LOCK.UPDATE });
+            const note = value > 0 ? EMPLOYEE_REQUEST_NOTE : EMPLOYEE_CANCEL_NOTE;
+            const userId = req.user.userId ?? null;
+            if (row) await row.update({ amount: value, note, updatedByUserId: userId }, { transaction: t });
+            else if (value > 0) await HrMonthlyAdvance.create({ month: me.month, empNo: me.empNo, groupName: me.groupName, amount: value, note, updatedByUserId: userId }, { transaction: t });
+        });
+        if (lockedMeanwhile) return res.status(409).json({ success: false, code: "month_approved", message: "This month's advance list is approved and closed." });
+        res.json({ success: true, ...(await loadMyAdvance(req)) });
+    } catch (err) {
+        console.error("❌ MY ADVANCE SAVE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to save your request" });
     }
 });
 

@@ -175,6 +175,8 @@ export const PERMISSIONS = Object.freeze({
     HR_ADVANCES_ERP: 'hr.advances_erp',
     HR_ADVANCES_EDIT: 'hr.advances_edit',
     HR_ADVANCES_APPROVE: 'hr.advances_approve',
+    // On/off switch for the employee salary advance request (web + mobile).
+    HR_ADVANCE_REQUESTS_MANAGE: 'hr.advance_requests_manage',
 
     // Lookups (routes/lookups.js) -- VIEW only. Editing reference data
     // stays hardcoded admin-only (authorizeRoles('admin')), not migrated
@@ -409,6 +411,7 @@ export const PERMISSION_GROUPS = [
             { key: PERMISSIONS.HR_ADVANCES_ERP, labelKey: 'hrAdvancesErp' },
             { key: PERMISSIONS.HR_ADVANCES_EDIT, labelKey: 'hrAdvancesEdit' },
             { key: PERMISSIONS.HR_ADVANCES_APPROVE, labelKey: 'hrAdvancesApprove' },
+            { key: PERMISSIONS.HR_ADVANCE_REQUESTS_MANAGE, labelKey: 'hrAdvanceRequestsManage' },
         ],
     },
     {
