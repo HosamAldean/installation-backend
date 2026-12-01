@@ -177,6 +177,9 @@ export const PERMISSIONS = Object.freeze({
     HR_ADVANCES_APPROVE: 'hr.advances_approve',
     // On/off switch for the employee salary advance request (web + mobile).
     HR_ADVANCE_REQUESTS_MANAGE: 'hr.advance_requests_manage',
+    // HR side of the employee <-> HR chat (routes/hrChat.js), scoped like
+    // the HR queue. The employee side needs no key (linked payroll record).
+    HR_CHAT: 'hr.chat',
 
     // Lookups (routes/lookups.js) -- VIEW only. Editing reference data
     // stays hardcoded admin-only (authorizeRoles('admin')), not migrated
@@ -412,6 +415,7 @@ export const PERMISSION_GROUPS = [
             { key: PERMISSIONS.HR_ADVANCES_EDIT, labelKey: 'hrAdvancesEdit' },
             { key: PERMISSIONS.HR_ADVANCES_APPROVE, labelKey: 'hrAdvancesApprove' },
             { key: PERMISSIONS.HR_ADVANCE_REQUESTS_MANAGE, labelKey: 'hrAdvanceRequestsManage' },
+            { key: PERMISSIONS.HR_CHAT, labelKey: 'hrChat' },
         ],
     },
     {
