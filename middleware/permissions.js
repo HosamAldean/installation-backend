@@ -67,6 +67,12 @@ export async function getPermissionsForRole(role) {
 // entirely: it never needs a grant row, so an empty/corrupt table can
 // never lock admin out.
 export function requirePermission(key) {
+    return requireAnyPermission(key);
+}
+
+// Same as requirePermission, but passes when the role holds ANY one of the
+// given keys (e.g. an endpoint shared by two report tabs).
+export function requireAnyPermission(...keys) {
     return async (req, res, next) => {
         if (!req.user) {
             return res.status(401).json({ success: false, message: 'Not authenticated' });
@@ -77,13 +83,13 @@ export function requirePermission(key) {
         try {
             const map = await getGrantsByRole();
             const granted = map.get(req.user.role);
-            if (!granted || !granted.has(key)) {
+            if (!granted || !keys.some((k) => granted.has(k))) {
                 recordUnauthorizedAccess({
                     userId: req.user.userId,
                     role: req.user.role,
                     method: req.method,
                     path: req.originalUrl,
-                    requiredAccess: `permission: ${key}`,
+                    requiredAccess: `permission: ${keys.join(" | ")}`,
                     ip: req.ip,
                 });
                 return res.status(403).json({ success: false, message: 'Forbidden' });

@@ -165,6 +165,16 @@ export const PERMISSIONS = Object.freeze({
     // Edit = change group/limit/bank loan and the monthly amounts.
     HR_EMPLOYEE_PROFILES: 'hr.employee_profiles',
     HR_EMPLOYEE_PROFILES_EDIT: 'hr.employee_profiles_edit',
+    // Salary advance page, one key per tab so HR and accounting can each be
+    // given exactly what they need. EDIT = change the month's amounts while
+    // the month is open; APPROVE = approve (lock) and reopen a month.
+    HR_ADVANCES_SHEET: 'hr.advances_sheet',
+    HR_ADVANCES_DASHBOARD: 'hr.advances_dashboard',
+    HR_ADVANCES_LOANS: 'hr.advances_loans',
+    HR_ADVANCES_RULES: 'hr.advances_rules',
+    HR_ADVANCES_ERP: 'hr.advances_erp',
+    HR_ADVANCES_EDIT: 'hr.advances_edit',
+    HR_ADVANCES_APPROVE: 'hr.advances_approve',
 
     // Lookups (routes/lookups.js) -- VIEW only. Editing reference data
     // stays hardcoded admin-only (authorizeRoles('admin')), not migrated
@@ -392,6 +402,13 @@ export const PERMISSION_GROUPS = [
             { key: PERMISSIONS.HR_PAYSLIP_VISIBILITY_MANAGE, labelKey: 'hrPayslipVisibilityManage' },
             { key: PERMISSIONS.HR_EMPLOYEE_PROFILES, labelKey: 'hrEmployeeProfiles' },
             { key: PERMISSIONS.HR_EMPLOYEE_PROFILES_EDIT, labelKey: 'hrEmployeeProfilesEdit' },
+            { key: PERMISSIONS.HR_ADVANCES_SHEET, labelKey: 'hrAdvancesSheet' },
+            { key: PERMISSIONS.HR_ADVANCES_DASHBOARD, labelKey: 'hrAdvancesDashboard' },
+            { key: PERMISSIONS.HR_ADVANCES_LOANS, labelKey: 'hrAdvancesLoans' },
+            { key: PERMISSIONS.HR_ADVANCES_RULES, labelKey: 'hrAdvancesRules' },
+            { key: PERMISSIONS.HR_ADVANCES_ERP, labelKey: 'hrAdvancesErp' },
+            { key: PERMISSIONS.HR_ADVANCES_EDIT, labelKey: 'hrAdvancesEdit' },
+            { key: PERMISSIONS.HR_ADVANCES_APPROVE, labelKey: 'hrAdvancesApprove' },
         ],
     },
     {

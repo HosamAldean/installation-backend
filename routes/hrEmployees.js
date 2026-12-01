@@ -16,10 +16,12 @@ import express from "express";
 import { Op } from "sequelize";
 import { withSqlRetry } from "../config/db.js";
 import { authenticateToken } from "../middleware/auth.js";
-import { requirePermission, blockGmWrites } from "../middleware/permissions.js";
+import { requirePermission, requireAnyPermission, blockGmWrites } from "../middleware/permissions.js";
 import { PERMISSIONS } from "../constants/permissions.js";
 import { HrEmployeeProfile } from "../models/HrEmployeeProfile.js";
 import { HrMonthlyAdvance } from "../models/HrMonthlyAdvance.js";
+import { HrAdvanceMonth } from "../models/HrAdvanceMonth.js";
+import { User } from "../models/User.js";
 import {
     HR_ADVANCE_GROUPS,
     SAFWA_LOAN_LIMIT,
@@ -37,6 +39,19 @@ import {
 const router = express.Router();
 const VIEW = requirePermission(PERMISSIONS.HR_EMPLOYEE_PROFILES);
 const EDIT = requirePermission(PERMISSIONS.HR_EMPLOYEE_PROFILES_EDIT);
+// Salary advance page: one key per tab (HR and accounting get what they need).
+const ADV_SHEET = requirePermission(PERMISSIONS.HR_ADVANCES_SHEET);
+const ADV_DASHBOARD = requirePermission(PERMISSIONS.HR_ADVANCES_DASHBOARD);
+const ADV_LOANS = requirePermission(PERMISSIONS.HR_ADVANCES_LOANS);
+const ADV_RULES = requirePermission(PERMISSIONS.HR_ADVANCES_RULES);
+const ADV_ERP = requirePermission(PERMISSIONS.HR_ADVANCES_ERP);
+const ADV_EDIT = requirePermission(PERMISSIONS.HR_ADVANCES_EDIT);
+const ADV_APPROVE = requirePermission(PERMISSIONS.HR_ADVANCES_APPROVE);
+// The approval state is visible to anyone who can open any tab of the page.
+const ADV_ANY = requireAnyPermission(
+    PERMISSIONS.HR_ADVANCES_SHEET, PERMISSIONS.HR_ADVANCES_DASHBOARD, PERMISSIONS.HR_ADVANCES_LOANS,
+    PERMISSIONS.HR_ADVANCES_RULES, PERMISSIONS.HR_ADVANCES_ERP, PERMISSIONS.HR_ADVANCES_APPROVE,
+);
 
 // ------------------------------------------------------------------
 // ERP helpers (read-only)
@@ -384,12 +399,95 @@ async function buildMonthRows(month) {
     return { rows, erpAvailable: erpMd.size > 0 };
 }
 
-router.get("/advances/month", authenticateToken, VIEW, async (req, res) => {
+// ------------------------------------------------------------------
+// Month approval: approved = the list is locked for everyone (accounting
+// works from it); reopen unlocks it for HR again. Every action is kept in
+// the history column.
+// ------------------------------------------------------------------
+async function loadMonthStatus(month, options = {}) {
+    return HrAdvanceMonth.findOne({ where: { month }, ...options });
+}
+
+function parseHistory(row) {
+    try { return JSON.parse(row?.history || "[]"); } catch { return []; }
+}
+
+function statusJson(row) {
+    if (!row) return { status: "open", approvedByName: null, approvedAt: null, approvedTotal: null, approvedCount: null, reopenedByName: null, reopenedAt: null, history: [] };
+    return {
+        status: row.status,
+        approvedByName: row.approvedByName,
+        approvedAt: row.approvedAt,
+        approvedTotal: row.approvedTotal == null ? null : roundMoney(row.approvedTotal),
+        approvedCount: row.approvedCount,
+        reopenedByName: row.reopenedByName,
+        reopenedAt: row.reopenedAt,
+        history: parseHistory(row),
+    };
+}
+
+async function currentUsername(userId) {
+    if (!userId) return null;
+    const u = await User.findByPk(userId, { attributes: ["username"] });
+    return u?.username ?? null;
+}
+
+router.get("/advances/status", authenticateToken, ADV_ANY, async (req, res) => {
     const month = String(req.query.month || "");
     if (!isValidMonth(month)) return res.status(400).json({ success: false, message: "month must be YYYY-MM" });
     try {
-        const { rows, erpAvailable } = await buildMonthRows(month);
-        res.json({ success: true, month, groups: HR_ADVANCE_GROUPS, rows, erpAvailable });
+        res.json({ success: true, month, ...statusJson(await loadMonthStatus(month)) });
+    } catch (err) {
+        console.error("❌ HR ADVANCES STATUS ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load the month status" });
+    }
+});
+
+async function setMonthStatus(req, res, action) {
+    const month = String(req.query.month || req.body?.month || "");
+    if (!isValidMonth(month)) return res.status(400).json({ success: false, message: "month must be YYYY-MM" });
+    try {
+        const userId = req.user.userId ?? null;
+        const username = await currentUsername(userId);
+        const now = new Date();
+        let result = null;
+        await HrAdvanceMonth.sequelize.transaction(async (t) => {
+            let row = await loadMonthStatus(month, { transaction: t, lock: t.LOCK.UPDATE });
+            const history = parseHistory(row);
+            if (action === "approve") {
+                if (row?.status === "approved") { result = { code: 409, message: "This month is already approved", errCode: "already_approved" }; return; }
+                const saved = await HrMonthlyAdvance.findAll({ where: { month }, transaction: t });
+                if (saved.length === 0) { result = { code: 400, message: "Save the list before approving it", errCode: "not_saved" }; return; }
+                const withAdv = saved.filter((r) => Number(r.amount) > 0);
+                const total = roundMoney(withAdv.reduce((s, r) => s + Number(r.amount), 0));
+                history.push({ action, userId, username, at: now.toISOString(), total, count: withAdv.length });
+                const fields = { status: "approved", approvedByUserId: userId, approvedByName: username, approvedAt: now, approvedTotal: total, approvedCount: withAdv.length, history: JSON.stringify(history) };
+                if (row) await row.update(fields, { transaction: t });
+                else row = await HrAdvanceMonth.create({ month, ...fields }, { transaction: t });
+            } else {
+                if (!row || row.status !== "approved") { result = { code: 409, message: "This month is not approved", errCode: "not_approved" }; return; }
+                history.push({ action, userId, username, at: now.toISOString() });
+                await row.update({ status: "open", reopenedByUserId: userId, reopenedByName: username, reopenedAt: now, history: JSON.stringify(history) }, { transaction: t });
+            }
+            result = { row };
+        });
+        if (result?.code) return res.status(result.code).json({ success: false, message: result.message, code: result.errCode });
+        res.json({ success: true, month, ...statusJson(result.row) });
+    } catch (err) {
+        console.error(`❌ HR ADVANCES ${action.toUpperCase()} ERROR:`, err);
+        res.status(500).json({ success: false, message: "Failed to update the month status" });
+    }
+}
+
+router.post("/advances/month/approve", authenticateToken, ADV_APPROVE, blockGmWrites, (req, res) => setMonthStatus(req, res, "approve"));
+router.post("/advances/month/reopen", authenticateToken, ADV_APPROVE, blockGmWrites, (req, res) => setMonthStatus(req, res, "reopen"));
+
+router.get("/advances/month", authenticateToken, ADV_SHEET, async (req, res) => {
+    const month = String(req.query.month || "");
+    if (!isValidMonth(month)) return res.status(400).json({ success: false, message: "month must be YYYY-MM" });
+    try {
+        const [{ rows, erpAvailable }, statusRow] = await Promise.all([buildMonthRows(month), loadMonthStatus(month)]);
+        res.json({ success: true, month, groups: HR_ADVANCE_GROUPS, rows, erpAvailable, monthStatus: statusJson(statusRow) });
     } catch (err) {
         console.error("❌ HR ADVANCES MONTH ERROR:", err);
         res.status(500).json({ success: false, message: "Failed to load the advance list" });
@@ -399,13 +497,14 @@ router.get("/advances/month", authenticateToken, VIEW, async (req, res) => {
 // Bulk save amounts for a month: body { rows: [{ empNo, amount, note? }] }.
 // All-or-nothing: any amount above the employee's limit rejects the save
 // and lists the offenders.
-router.put("/advances/month", authenticateToken, EDIT, blockGmWrites, async (req, res) => {
+router.put("/advances/month", authenticateToken, ADV_EDIT, blockGmWrites, async (req, res) => {
     const month = String(req.query.month || req.body?.month || "");
     if (!isValidMonth(month)) return res.status(400).json({ success: false, message: "month must be YYYY-MM" });
     const input = Array.isArray(req.body?.rows) ? req.body.rows : null;
     if (!input || input.length === 0) return res.status(400).json({ success: false, message: "No rows to save" });
     if (input.length > 2000) return res.status(400).json({ success: false, message: "Too many rows" });
     try {
+        if ((await loadMonthStatus(month))?.status === "approved") return res.status(409).json({ success: false, message: "This month is approved and locked. Reopen it to edit.", code: "month_approved" });
         const employees = await loadAllEmployees();
         const byEmp = new Map(employees.map((e) => [e.empNo, e]));
         const errors = [];
@@ -428,7 +527,10 @@ router.put("/advances/month", authenticateToken, EDIT, blockGmWrites, async (req
         const existingBy = new Map(existing.map((x) => [x.empNo, x]));
         const userId = req.user.userId ?? null;
         let created = 0, updated = 0;
+        let lockedMeanwhile = false;
         await HrMonthlyAdvance.sequelize.transaction(async (t) => {
+            // Re-check inside the transaction: it may have been approved meanwhile.
+            if ((await loadMonthStatus(month, { transaction: t, lock: t.LOCK.UPDATE }))?.status === "approved") { lockedMeanwhile = true; return; }
             for (const c of clean) {
                 const x = existingBy.get(c.empNo);
                 if (x) {
@@ -442,6 +544,7 @@ router.put("/advances/month", authenticateToken, EDIT, blockGmWrites, async (req
                 }
             }
         });
+        if (lockedMeanwhile) return res.status(409).json({ success: false, message: "This month is approved and locked. Reopen it to edit.", code: "month_approved" });
         res.json({ success: true, created, updated });
     } catch (err) {
         console.error("❌ HR ADVANCES SAVE ERROR:", err);
@@ -450,15 +553,16 @@ router.put("/advances/month", authenticateToken, EDIT, blockGmWrites, async (req
 });
 
 // Dashboard السلف: per group, this month vs last month.
-router.get("/advances/dashboard", authenticateToken, VIEW, async (req, res) => {
+router.get("/advances/dashboard", authenticateToken, ADV_DASHBOARD, async (req, res) => {
     const month = String(req.query.month || "");
     if (!isValidMonth(month)) return res.status(400).json({ success: false, message: "month must be YYYY-MM" });
     try {
         const prev = previousMonth(month);
-        const [{ rows }, prevRows, employees] = await Promise.all([
+        const [{ rows }, prevRows, employees, statusRow] = await Promise.all([
             buildMonthRows(month),
             HrMonthlyAdvance.findAll({ where: { month: prev } }),
             loadAllEmployees(),
+            loadMonthStatus(month),
         ]);
         const summarize = (list, amountOf) => {
             const out = {};
@@ -496,6 +600,7 @@ router.get("/advances/dashboard", authenticateToken, VIEW, async (req, res) => {
             },
             safwaLoans: employees.filter((e) => e.active && e.safwaCap).length,
             saved: rows.some((r) => r.saved),
+            monthStatus: statusJson(statusRow),
         });
     } catch (err) {
         console.error("❌ HR ADVANCES DASHBOARD ERROR:", err);
@@ -504,7 +609,7 @@ router.get("/advances/dashboard", authenticateToken, VIEW, async (req, res) => {
 });
 
 // Bank loans list (replaces Advances_Loan_Flags).
-router.get("/reports/loans", authenticateToken, VIEW, async (req, res) => {
+router.get("/reports/loans", authenticateToken, ADV_LOANS, async (req, res) => {
     try {
         const rows = (await loadAllEmployees()).filter((e) => e.loanActive || e.loanBank);
         const byBank = {};
@@ -522,7 +627,7 @@ router.get("/reports/loans", authenticateToken, VIEW, async (req, res) => {
 });
 
 // Rule check: everything HR should look at before the list goes to finance.
-router.get("/reports/rule-check", authenticateToken, VIEW, async (req, res) => {
+router.get("/reports/rule-check", authenticateToken, ADV_RULES, async (req, res) => {
     const month = String(req.query.month || "");
     if (!isValidMonth(month)) return res.status(400).json({ success: false, message: "month must be YYYY-MM" });
     try {
@@ -543,7 +648,7 @@ router.get("/reports/rule-check", authenticateToken, VIEW, async (req, res) => {
 });
 
 // ERP check: the app's list vs the ERP MD deductions for the month.
-router.get("/reports/erp-check", authenticateToken, VIEW, async (req, res) => {
+router.get("/reports/erp-check", authenticateToken, ADV_ERP, async (req, res) => {
     const month = String(req.query.month || "");
     if (!isValidMonth(month)) return res.status(400).json({ success: false, message: "month must be YYYY-MM" });
     try {
