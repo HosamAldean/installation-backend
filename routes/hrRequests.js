@@ -36,6 +36,7 @@ import { resolveEmployeeNames, resolveVacationBalances } from "../utils/employee
 import { resolveUserNames } from "../utils/userLookup.js";
 import { resolveProjectLabels, withProjectDisplay } from "../utils/projectLookup.js";
 import { sendPushToUser } from "../services/pushNotifications.js";
+import { withLeaveDays, isSaturdayOff, countLeaveDays } from "../utils/leaveDays.js";
 
 const router = express.Router();
 
@@ -489,6 +490,22 @@ router.get("/vacation-balance", authenticateToken, async (req, res) => {
 // fixing a wrong/missing punch is what Attendance Correction is for
 // (POST /attendance-corrections below), not this view.
 // ============================================================
+// ============================================================
+// GET /work-week -- is the caller's Saturday a day off? The leave forms
+// (web + mobile) use it to show the number of leave days as the employee
+// picks dates (Fridays never count; see utils/leaveDays.js).
+// ============================================================
+router.get("/work-week", authenticateToken, async (req, res) => {
+    const empNo = requireEmpNo(req, res);
+    if (empNo === null) return;
+    try {
+        res.json({ success: true, saturdayOff: await isSaturdayOff(empNo) });
+    } catch (err) {
+        console.error("❌ HR WORK WEEK ERROR:", err);
+        res.json({ success: true, saturdayOff: false });
+    }
+});
+
 router.get("/my-timesheet", authenticateToken, async (req, res) => {
     const empNo = requireEmpNo(req, res);
     if (empNo === null) return;
@@ -566,6 +583,9 @@ router.post("/leave-requests", authenticateToken, attachmentUpload.single("attac
         }
         if (new Date(toDate) < new Date(fromDate)) {
             return res.status(400).json({ success: false, message: "toDate cannot be before fromDate" });
+        }
+        if (countLeaveDays(fromDate, toDate, await isSaturdayOff(empNo)) === 0) {
+            return res.status(400).json({ success: false, message: "The selected dates are all days off (0 leave days)" });
         }
         if (LEAVE_TYPES_REQUIRING_ATTACHMENT.has(leaveType) && !req.file) {
             return res.status(400).json({
@@ -1418,6 +1438,9 @@ router.put("/leave-requests/:id", authenticateToken, attachmentUpload.single("at
         if (new Date(toDate) < new Date(fromDate)) {
             return res.status(400).json({ success: false, message: "toDate cannot be before fromDate" });
         }
+        if (countLeaveDays(fromDate, toDate, await isSaturdayOff(req.user.assignedEmpNo)) === 0) {
+            return res.status(400).json({ success: false, message: "The selected dates are all days off (0 leave days)" });
+        }
     }
     try {
         const request = await HrLeaveRequest.findByPk(req.params.id);
@@ -1739,7 +1762,7 @@ router.get("/my-requests", authenticateToken, async (req, res) => {
 
         res.json({
             success: true,
-            leave: leave.map(r => ({ ...r.toJSON(), type: "leave", ...approvers(r, "hrReviewerUserId") })),
+            leave: await withLeaveDays(leave.map(r => ({ ...r.toJSON(), type: "leave", ...approvers(r, "hrReviewerUserId") }))),
             attendance: attendance.map(r => ({ ...r.toJSON(), type: "attendance", ...approvers(r, "hrReviewerUserId") })),
             transport: transport.map(r => ({
                 ...r.toJSON(),
@@ -1814,12 +1837,12 @@ router.get("/manager-approvals", authenticateToken, async (req, res) => {
         ]);
         res.json({
             success: true,
-            leave: leave.map(r => ({
+            leave: await withLeaveDays(leave.map(r => ({
                 ...r.toJSON(),
                 type: "leave",
                 employee: names[r.requesterEmpNo] || null,
                 vacationBalance: vacationBalances[r.requesterEmpNo] ?? null,
-            })),
+            }))),
             attendance: attendance.map(r => ({ ...r.toJSON(), type: "attendance", employee: names[r.requesterEmpNo] || null })),
             transport: transport.map(r => ({
                 ...r.toJSON(),
@@ -1912,12 +1935,12 @@ router.get("/manager-approvals-history", authenticateToken, async (req, res) => 
         // correctly instead of the GM-decided ones (often much later)
         // clumping at the wrong end of the list.
         let combined = [
-            ...leave.map(r => ({ ...r.toJSON(), type: "leave", callerStage: "manager", sortDate: r.managerDecidedAt })),
+            ...(await withLeaveDays(leave.map(r => ({ ...r.toJSON(), type: "leave", callerStage: "manager", sortDate: r.managerDecidedAt })))),
             ...attendance.map(r => ({ ...r.toJSON(), type: "attendance", callerStage: "manager", sortDate: r.managerDecidedAt })),
             ...transport.map(r => ({ ...r.toJSON(), type: "transport", callerStage: "manager", sortDate: r.managerDecidedAt })),
             ...overtime.map(r => ({ ...r.toJSON(), type: "overtime", callerStage: "manager", sortDate: r.managerDecidedAt })),
             ...overtimeGm.map(r => ({ ...r.toJSON(), type: "overtime", callerStage: "gm", sortDate: r.gmDecidedAt })),
-            ...leaveFm.map(r => ({ ...r.toJSON(), type: "leave", callerStage: "factory_mgr", sortDate: r.factoryMgrDecidedAt })),
+            ...(await withLeaveDays(leaveFm.map(r => ({ ...r.toJSON(), type: "leave", callerStage: "factory_mgr", sortDate: r.factoryMgrDecidedAt })))),
             ...attendanceFm.map(r => ({ ...r.toJSON(), type: "attendance", callerStage: "factory_mgr", sortDate: r.factoryMgrDecidedAt })),
             ...transportFm.map(r => ({ ...r.toJSON(), type: "transport", callerStage: "factory_mgr", sortDate: r.factoryMgrDecidedAt })),
             ...overtimeFm.map(r => ({ ...r.toJSON(), type: "overtime", callerStage: "factory_mgr", sortDate: r.factoryMgrDecidedAt })),
@@ -2036,12 +2059,12 @@ router.get("/hr-queue", authenticateToken, requirePermission(PERMISSIONS.HR_REQU
         ]);
         res.json({
             success: true,
-            leave: scopedLeave.map(r => ({
+            leave: await withLeaveDays(scopedLeave.map(r => ({
                 ...r.toJSON(),
                 type: "leave",
                 employee: names[r.requesterEmpNo] || null,
                 vacationBalance: vacationBalances[r.requesterEmpNo] ?? null,
-            })),
+            }))),
             attendance: scopedAttendance.map(r => ({ ...r.toJSON(), type: "attendance", employee: names[r.requesterEmpNo] || null })),
             transport: scopedTransport.map(r => ({
                 ...r.toJSON(),
