@@ -48,6 +48,10 @@ const SERVER_HEALTH = {
     reboot_pending: 'warning',
     updates_old: 'warning',
     os_unsupported: 'warning',
+    crashes: 'critical',
+    hot: 'critical',
+    hw_errors: 'warning',
+    cpu_throttled: 'warning',
 };
 
 const issue = (area, severity, code, target, params = {}) => ({

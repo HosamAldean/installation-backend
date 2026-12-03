@@ -544,10 +544,15 @@ export const HEALTH_LIMITS = {
     commitPct: 90,
     runningDays: 14,
     windowsUpdateDays: 45,
+    crashWindowDays: 14, // unexpected restarts counted over this window
+    crashCount: 2, // this many or more in the window = "crashes"
+    hwErrorDays: 14, // a WHEA hardware error this recent = "hw_errors"
+    throttleDays: 7, // CPU limited by firmware this recently = "cpu_throttled"
+    hotC: 85, // ACPI thermal zone at or above this = "hot"
 };
 
 // Issues worth a push alert / red on the page; the rest are orange.
-export const CRITICAL_ISSUES = ['av_off', 'av_none', 'av_outdated', 'pool_high', 'low_disk'];
+export const CRITICAL_ISSUES = ['av_off', 'av_none', 'av_outdated', 'pool_high', 'low_disk', 'crashes', 'hot'];
 
 // Does Microsoft still ship security updates for this Windows (no paid
 // ESU)? Kept simple on purpose -- revisit when a version's end date passes.
@@ -644,6 +649,8 @@ export function summarizeHealth(p, reportedAt) {
     let runningDays = null;
     let commitPct = null;
     let windowsUpdateDays = null;
+    let restartsRecent = null;
+    let maxTempC = null;
     if (h) {
         runningDays = round1(daysBetween(h.lastStart || p.os?.lastBoot, ref));
         commitPct = h.commitGb && h.commitLimitGb ? Math.round((h.commitGb / h.commitLimitGb) * 100) : null;
@@ -656,6 +663,20 @@ export function summarizeHealth(p, reportedAt) {
         // (older reports counted them).
         if (/Preparation Package/i.test(h.updates?.lastCumulativeName ?? '')) windowsUpdateDays = null;
         if (h.updates && (windowsUpdateDays === null || windowsUpdateDays > L.windowsUpdateDays)) issues.push('updates_old');
+        const st = h.stability;
+        if (st) {
+            const within = (iso, days) => {
+                const d = iso ? daysBetween(iso, ref) : null;
+                return d !== null && d <= days;
+            };
+            restartsRecent = (st.restarts ?? []).filter((r) => within(r.at, L.crashWindowDays)).length;
+            if (restartsRecent >= L.crashCount) issues.push('crashes');
+            if (within(st.lastHwError, L.hwErrorDays)) issues.push('hw_errors');
+            if (within(st.lastThrottle, L.throttleDays)) issues.push('cpu_throttled');
+            maxTempC = Math.max(...(st.temps ?? []).map((t) => t.c).filter((c) => typeof c === 'number'), -Infinity);
+            if (maxTempC === -Infinity) maxTempC = null;
+            if (maxTempC !== null && maxTempC >= L.hotC) issues.push('hot');
+        }
     }
     if (osSupported(p.os?.caption, p.os?.build || p.os?.version) === false) issues.push('os_unsupported');
 
@@ -670,6 +691,8 @@ export function summarizeHealth(p, reportedAt) {
         runningDays,
         commitPct,
         windowsUpdateDays,
+        restartsRecent,
+        maxTempC,
         issues,
         critical: issues.some((i) => CRITICAL_ISSUES.includes(i)),
     };

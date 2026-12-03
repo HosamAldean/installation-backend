@@ -397,6 +397,46 @@ try {
         }
     } catch { }
 
+    # Stability (read-only, last 30 days of the System log): unexpected
+    # restarts (Kernel-Power 41; BugcheckCode 0 = power lost / hard hang,
+    # otherwise a blue screen), blue-screen reports (WER 1001), hardware
+    # errors (WHEA-Logger) and CPU speed limited by firmware (Kernel-
+    # Processor-Power 37, usually heat or power). Plus the ACPI thermal
+    # zone temperature where the PC exposes one (many desktops don't).
+    $stability = $null
+    try {
+        $since30 = (Get-Date).AddDays(-30)
+        $sysEv = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $since30;
+                ProviderName = 'Microsoft-Windows-Kernel-Power', 'Microsoft-Windows-WER-SystemErrorReporting',
+                'Microsoft-Windows-WHEA-Logger', 'Microsoft-Windows-Kernel-Processor-Power' } -ErrorAction SilentlyContinue)
+        $restarts = @($sysEv | Where-Object { $_.ProviderName -eq 'Microsoft-Windows-Kernel-Power' -and $_.Id -eq 41 } |
+            Sort-Object TimeCreated -Descending | Select-Object -First 20 | ForEach-Object {
+                $code = 0
+                try { $code = [int64]$_.Properties[0].Value } catch { }
+                [ordered]@{ at = Iso $_.TimeCreated; bugcheck = if ($code) { '0x{0:X}' -f $code } else { $null } }
+            })
+        $hw = @($sysEv | Where-Object { $_.ProviderName -eq 'Microsoft-Windows-WHEA-Logger' })
+        $throttle = @($sysEv | Where-Object { $_.ProviderName -eq 'Microsoft-Windows-Kernel-Processor-Power' -and $_.Id -eq 37 })
+        $temps = @()
+        try {
+            $temps = @(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop |
+                Where-Object { $_.CurrentTemperature -gt 0 } | Select-Object -First 4 | ForEach-Object {
+                    [ordered]@{ zone = "$($_.InstanceName)" -replace '^ACPI\\ThermalZone\\', ''; c = [math]::Round($_.CurrentTemperature / 10 - 273.15, 1) }
+                })
+        } catch { }
+        $stability = [ordered]@{
+            days           = 30
+            restarts       = @($restarts)                # newest first, max 20
+            bsodCount      = @($restarts | Where-Object { $_.bugcheck }).Count
+            powerLossCount = @($restarts | Where-Object { -not $_.bugcheck }).Count
+            hwErrors       = $hw.Count
+            lastHwError    = if ($hw.Count) { Iso ($hw | Sort-Object TimeCreated -Descending | Select-Object -First 1).TimeCreated } else { $null }
+            throttleCount  = $throttle.Count
+            lastThrottle   = if ($throttle.Count) { Iso ($throttle | Sort-Object TimeCreated -Descending | Select-Object -First 1).TimeCreated } else { $null }
+            temps          = @($temps)
+        }
+    } catch { }
+
     # Installed programs, machine-wide (both Uninstall views), for the IT
     # software page. Hidden system components and updates are skipped;
     # per-user installs (HKCU) are not visible to SYSTEM and not sent.
@@ -483,6 +523,7 @@ try {
             topProcesses   = @($topProcs)
             rebootPending  = [bool]$rebootPending
             updates        = $updates
+            stability      = $stability
         }
         win11           = $win11
         server          = $server

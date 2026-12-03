@@ -334,6 +334,26 @@ function healthReport(v) {
             lastCumulativeName: s(u.lastCumulativeName, 200),
             failed30d: num(u.failed30d),
         } : null,
+        stability: stabilityReport(v.stability),
+    };
+}
+
+// Crash / power-loss / hardware-error / heat events (2026-12-03 script).
+function stabilityReport(v) {
+    if (!v || typeof v !== "object") return null;
+    return {
+        days: num(v.days),
+        restarts: asArray(v.restarts).slice(0, 20).map((r) => ({
+            at: s(r?.at, 40),
+            bugcheck: s(r?.bugcheck, 20),
+        })),
+        bsodCount: num(v.bsodCount),
+        powerLossCount: num(v.powerLossCount),
+        hwErrors: num(v.hwErrors),
+        lastHwError: s(v.lastHwError, 40),
+        throttleCount: num(v.throttleCount),
+        lastThrottle: s(v.lastThrottle, 40),
+        temps: asArray(v.temps).slice(0, 4).map((t) => ({ zone: s(t?.zone, 60), c: num(t?.c) })),
     };
 }
 
@@ -346,6 +366,8 @@ const ALERT_ISSUES = {
     av_none: "no antivirus",
     av_outdated: "antivirus not updated",
     pool_high: "kernel memory leak (non-paged pool high)",
+    crashes: "crashing / restarting unexpectedly",
+    hot: "running hot",
 };
 
 function alertHealthChange(name, prevData, prevAt, nextData) {
@@ -353,7 +375,11 @@ function alertHealthChange(name, prevData, prevAt, nextData) {
     const before = new Set(summarizeHealth(prevData, prevAt)?.issues ?? []);
     const after = summarizeHealth(nextData, new Date().toISOString());
     const now = new Set(after?.issues ?? []);
-    const raised = Object.keys(ALERT_ISSUES).filter((k) => now.has(k) && !before.has(k));
+    // crashes/hot come from the 2026-12-03 stability block: only compare
+    // when the previous report had it too (else one alert per PC on rollout).
+    const hadStability = !!prevData.health?.stability;
+    const raised = Object.keys(ALERT_ISSUES).filter((k) => now.has(k) && !before.has(k)
+        && (hadStability || (k !== "crashes" && k !== "hot")));
     const cleared = Object.keys(ALERT_ISSUES).filter((k) => before.has(k) && !now.has(k));
     if (raised.length) {
         const extra = raised.includes("pool_high") ? ` (${nextData.health?.poolNonPagedMb} MB)` : "";
