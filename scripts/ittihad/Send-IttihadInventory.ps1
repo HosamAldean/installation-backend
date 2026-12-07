@@ -43,6 +43,7 @@ function Iso($d) { if ($d) { $d.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ
 function Netsh-Lines([string]$cmdArgs) {
     $out = & netsh.exe dhcp server "\\$DhcpServer" $cmdArgs.Split(' ') 2>&1
     $text = ($out | Out-String)
+    if ($cmdArgs -eq 'show scope') { $script:scopeRaw = (($text -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -First 6) -join ' / ' }
     if ($text -match 'Access is denied|not have enough privilege|0x5\b') { throw "netsh: access denied on $DhcpServer (add this computer to 'DHCP Users' there)" }
     if ($text -match 'unable to contact|could not be contacted|RPC server is unavailable') { throw "netsh: cannot reach DHCP server $DhcpServer" }
     return @($out | ForEach-Object { "$_" })
@@ -111,6 +112,7 @@ try {
         }
         $body.dhcp = @{ server = $DhcpServer; domain = $Domain; scopes = $scopes; leases = $leases; reservations = $reservations }
         $summary += "scopes=$($scopes.Count) leases=$($leases.Count) reservations=$($reservations.Count)"
+        if ($scopes.Count -eq 0) { $summary += "netsh-said: $script:scopeRaw" }
     }
 
     # --- AD computers via ADSI (no AD module on 2003-era domains)
@@ -126,6 +128,16 @@ try {
             $uac = 0; if ($P['useraccountcontrol'].Count) { $uac = [int]$P['useraccountcontrol'][0] }
             $ll = $null; if ($P['lastlogontimestamp'].Count) { $ll = Iso ([datetime]::FromFileTime([int64]$P['lastlogontimestamp'][0])) }
             $dn = "$($P['distinguishedname'][0])"
+            # IP from Ittihad DNS, so the LAN-scan rows (no MAC across the VPN) get a name
+            $ip4 = $null
+            $h = "$($P['dnshostname'][0])"
+            if ($h -and -not ($uac -band 2)) {
+                try {
+                    foreach ($a in [Net.Dns]::GetHostAddresses($h)) {
+                        if ($a.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetwork) { $ip4 = [string]$a.ToString(); break }
+                    }
+                } catch { }
+            }
             $computers += @{
                 name        = "$($P['name'][0])"
                 dnsHostName = "$($P['dnshostname'][0])"
@@ -135,7 +147,7 @@ try {
                 lastLogon   = $ll
                 description = "$($P['description'][0])"
                 ou          = ($dn -split ',', 2)[1]
-                ipv4        = $null
+                ipv4        = $ip4
             }
         }
         $body.ad = @{ domain = $Domain; computers = $computers }
