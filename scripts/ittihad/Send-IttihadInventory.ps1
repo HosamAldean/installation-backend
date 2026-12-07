@@ -247,12 +247,15 @@ try {
         $ds = New-Object DirectoryServices.DirectorySearcher($root)
         $ds.Filter = '(objectCategory=computer)'
         $ds.PageSize = 500
-        foreach ($p in 'name', 'dnshostname', 'operatingsystem', 'operatingsystemversion', 'useraccountcontrol', 'lastlogontimestamp', 'description', 'distinguishedname') { [void]$ds.PropertiesToLoad.Add($p) }
+        foreach ($p in 'name', 'dnshostname', 'operatingsystem', 'operatingsystemversion', 'useraccountcontrol', 'lastlogontimestamp', 'lastlogon', 'pwdlastset', 'description', 'distinguishedname') { [void]$ds.PropertiesToLoad.Add($p) }
         $computers = @()
         foreach ($r in $ds.FindAll()) {
             $P = $r.Properties
             $uac = 0; if ($P['useraccountcontrol'].Count) { $uac = [int]$P['useraccountcontrol'][0] }
-            $ll = $null; if ($P['lastlogontimestamp'].Count) { $ll = Iso ([datetime]::FromFileTime([int64]$P['lastlogontimestamp'][0])) }
+            # lastLogonTimestamp needs a 2003+ domain level; Ittihad has one DC, so its own lastLogon is exact. pwdLastSet (machine password, ~30 days) is the last resort.
+            $llv = [int64]0
+            foreach ($k in 'lastlogontimestamp', 'lastlogon', 'pwdlastset') { if ($P[$k].Count) { $v = [int64]$P[$k][0]; if ($v -gt $llv) { $llv = $v } } }
+            $ll = $null; if ($llv -gt 0) { $ll = Iso ([datetime]::FromFileTime($llv)) }
             $dn = "$($P['distinguishedname'][0])"
             # IP from Ittihad DNS, so the LAN-scan rows (no MAC across the VPN) get a name
             $ip4 = $null
