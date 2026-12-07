@@ -8,7 +8,7 @@
   Send-NetworkInventory.ps1 can't run there. This runs on another, always-on
   Ittihad machine (IttihadServer, 192.168.1.4) and reads the 2003 server
   remotely with old interfaces:
-    dhcp  netsh dhcp server \\192.168.1.1 ...  (scopes, leases, reservations)
+    dhcp  dhcpsapi.dll DHCP management API     (scopes, leases, reservations)
     ad    ADSI / LDAP computer objects            (no AD module needed)
   then POSTs to https://app.petralu.net/api/network/ingest (X-Ingest-Token),
   which saves them as dhcp_<DOMAIN> / ad_<DOMAIN>.
@@ -40,16 +40,170 @@ $PartList = @($Parts -split ',' | ForEach-Object { $_.Trim().ToLower() } | Where
 
 function Iso($d) { if ($d) { $d.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { $null } }
 
-function Netsh-Lines([string]$cmdArgs) {
-    $out = & netsh.exe dhcp server "\\$DhcpServer" $cmdArgs.Split(' ') 2>&1
-    $text = ($out | Out-String)
-    if ($cmdArgs -eq 'show scope') { $script:scopeRaw = (($text -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -First 6) -join ' / ' }
-    if ($text -match 'Access is denied|not have enough privilege|0x5\b') { throw "netsh: access denied on $DhcpServer (add this computer to 'DHCP Users' there)" }
-    if ($text -match 'unable to contact|could not be contacted|RPC server is unavailable') { throw "netsh: cannot reach DHCP server $DhcpServer" }
-    return @($out | ForEach-Object { "$_" })
-}
+# DHCP management API (dhcpsapi.dll, built into Windows) -- talks to Server 2003.
+$dhcpCs = @'
+// Read-only DHCP server queries through dhcpsapi.dll (works against Server 2003+,
+// no netsh "dhcp" context or DhcpServer module needed). Loaded by
+// Send-IttihadInventory.ps1 with Add-Type.
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
-$ipRe = '\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}'
+public static class PetraDhcp
+{
+    [StructLayout(LayoutKind.Sequential)] struct IP_ARRAY { public uint Num; public IntPtr Elements; }
+    [StructLayout(LayoutKind.Sequential)] struct HOST_INFO { public uint Ip; public IntPtr NetBios; public IntPtr Host; }
+    [StructLayout(LayoutKind.Sequential)] struct SUBNET_INFO { public uint Address; public uint Mask; public IntPtr Name; public IntPtr Comment; public HOST_INFO Primary; public int State; }
+    [StructLayout(LayoutKind.Sequential)] struct BINARY { public uint Len; public IntPtr Data; }
+    [StructLayout(LayoutKind.Sequential)] struct DATE_TIME { public uint Low; public uint High; }
+    [StructLayout(LayoutKind.Sequential)] struct CLIENT_INFO { public uint Ip; public uint Mask; public BINARY Hw; public IntPtr Name; public IntPtr Comment; public DATE_TIME Expires; public HOST_INFO Owner; }
+    [StructLayout(LayoutKind.Sequential)] struct CLIENT_ARRAY { public uint Num; public IntPtr Clients; }
+    [StructLayout(LayoutKind.Sequential)] struct ELEMENT_DATA { public int Type; public IntPtr Element; }
+    [StructLayout(LayoutKind.Sequential)] struct ELEMENT_ARRAY { public uint Num; public IntPtr Elements; }
+    [StructLayout(LayoutKind.Sequential)] struct IP_RANGE { public uint Start; public uint End; }
+    [StructLayout(LayoutKind.Sequential)] struct RESERVATION { public uint Ip; public IntPtr Client; }
+    [StructLayout(LayoutKind.Sequential)] struct MIB_INFO { public uint Discovers, Offers, Requests, Acks, Naks, Declines, Releases; public DATE_TIME Start; public uint Scopes; public IntPtr ScopeInfo; }
+    [StructLayout(LayoutKind.Sequential)] struct SCOPE_MIB { public uint Subnet, InUse, Free, Pending; }
+
+    [DllImport("dhcpsapi.dll", CharSet = CharSet.Unicode)] static extern uint DhcpEnumSubnets(string server, ref uint resume, uint pref, out IntPtr info, out uint read, out uint total);
+    [DllImport("dhcpsapi.dll", CharSet = CharSet.Unicode)] static extern uint DhcpGetSubnetInfo(string server, uint subnet, out IntPtr info);
+    [DllImport("dhcpsapi.dll", CharSet = CharSet.Unicode)] static extern uint DhcpEnumSubnetClients(string server, uint subnet, ref uint resume, uint pref, out IntPtr info, out uint read, out uint total);
+    [DllImport("dhcpsapi.dll", CharSet = CharSet.Unicode)] static extern uint DhcpEnumSubnetElements(string server, uint subnet, int type, ref uint resume, uint pref, out IntPtr info, out uint read, out uint total);
+    [DllImport("dhcpsapi.dll", CharSet = CharSet.Unicode)] static extern uint DhcpGetMibInfo(string server, out IntPtr info);
+    [DllImport("dhcpsapi.dll")] static extern void DhcpRpcFreeMemory(IntPtr p);
+
+    const uint MORE = 234, NO_MORE = 259;
+
+    public static string Ip(uint a) { return ((a >> 24) & 255) + "." + ((a >> 16) & 255) + "." + ((a >> 8) & 255) + "." + (a & 255); }
+    static string Str(IntPtr p) { return p == IntPtr.Zero ? null : Marshal.PtrToStringUni(p); }
+    static string Mac(BINARY b)
+    {
+        if (b.Data == IntPtr.Zero || b.Len < 6) return null;
+        byte[] d = new byte[b.Len]; Marshal.Copy(b.Data, d, 0, (int)b.Len);
+        int o = d.Length - 6; // reservation UIDs can carry a prefix; the MAC is the last 6 bytes
+        return BitConverter.ToString(d, o, 6).ToLower();
+    }
+    static void Check(uint rc, string what) { if (rc != 0 && rc != MORE && rc != NO_MORE) throw new Exception(what + " failed: error " + rc + (rc == 5 ? " (access denied - add this computer to 'DHCP Users' on the DHCP server)" : rc == 1753 || rc == 1722 ? " (DHCP server not reachable)" : "")); }
+
+    public static List<Dictionary<string, object>> Scopes(string server)
+    {
+        var res = new List<Dictionary<string, object>>();
+        var stats = new Dictionary<uint, uint[]>();
+        IntPtr mib;
+        if (DhcpGetMibInfo(server, out mib) == 0 && mib != IntPtr.Zero)
+        {
+            var m = (MIB_INFO)Marshal.PtrToStructure(mib, typeof(MIB_INFO));
+            int sz = Marshal.SizeOf(typeof(SCOPE_MIB));
+            for (int i = 0; i < m.Scopes; i++)
+            {
+                var s = (SCOPE_MIB)Marshal.PtrToStructure(new IntPtr(m.ScopeInfo.ToInt64() + i * sz), typeof(SCOPE_MIB));
+                stats[s.Subnet] = new uint[] { s.InUse, s.Free };
+            }
+            DhcpRpcFreeMemory(mib);
+        }
+        uint resume = 0, read, total; uint rc;
+        do
+        {
+            IntPtr info;
+            rc = DhcpEnumSubnets(server, ref resume, 1000, out info, out read, out total);
+            Check(rc, "DhcpEnumSubnets");
+            if (info == IntPtr.Zero) break;
+            var arr = (IP_ARRAY)Marshal.PtrToStructure(info, typeof(IP_ARRAY));
+            for (int i = 0; i < arr.Num; i++)
+            {
+                uint subnet = (uint)Marshal.ReadInt32(new IntPtr(arr.Elements.ToInt64() + i * 4));
+                var d = new Dictionary<string, object>();
+                d["scopeId"] = Ip(subnet);
+                IntPtr si;
+                if (DhcpGetSubnetInfo(server, subnet, out si) == 0 && si != IntPtr.Zero)
+                {
+                    var s = (SUBNET_INFO)Marshal.PtrToStructure(si, typeof(SUBNET_INFO));
+                    d["name"] = Str(s.Name);
+                    d["state"] = s.State == 0 ? "Active" : "Inactive";
+                    DhcpRpcFreeMemory(si);
+                }
+                uint[] st; stats.TryGetValue(subnet, out st);
+                uint inUse = st == null ? 0 : st[0], free = st == null ? 0 : st[1];
+                d["inUse"] = inUse; d["free"] = free;
+                d["percentInUse"] = inUse + free > 0 ? Math.Round(100.0 * inUse / (inUse + free), 1) : 0.0;
+                var range = Elements(server, subnet, 0);
+                if (range.Count > 0) { d["startRange"] = range[0]["start"]; d["endRange"] = range[0]["end"]; }
+                d["subnet"] = subnet;
+                res.Add(d);
+            }
+            DhcpRpcFreeMemory(info);
+        } while (rc == MORE);
+        return res;
+    }
+
+    // type 0 = IP ranges, 2 = reservations
+    public static List<Dictionary<string, object>> Elements(string server, uint subnet, int type)
+    {
+        var res = new List<Dictionary<string, object>>();
+        uint resume = 0, read, total, rc;
+        do
+        {
+            IntPtr info;
+            rc = DhcpEnumSubnetElements(server, subnet, type, ref resume, 65536, out info, out read, out total);
+            Check(rc, "DhcpEnumSubnetElements");
+            if (info == IntPtr.Zero) break;
+            var arr = (ELEMENT_ARRAY)Marshal.PtrToStructure(info, typeof(ELEMENT_ARRAY));
+            int sz = Marshal.SizeOf(typeof(ELEMENT_DATA));
+            for (int i = 0; i < arr.Num; i++)
+            {
+                var e = (ELEMENT_DATA)Marshal.PtrToStructure(new IntPtr(arr.Elements.ToInt64() + i * sz), typeof(ELEMENT_DATA));
+                if (e.Element == IntPtr.Zero) continue;
+                var d = new Dictionary<string, object>();
+                if (type == 0)
+                {
+                    var r = (IP_RANGE)Marshal.PtrToStructure(e.Element, typeof(IP_RANGE));
+                    d["start"] = Ip(r.Start); d["end"] = Ip(r.End);
+                }
+                else
+                {
+                    var r = (RESERVATION)Marshal.PtrToStructure(e.Element, typeof(RESERVATION));
+                    d["ip"] = Ip(r.Ip);
+                    d["mac"] = r.Client == IntPtr.Zero ? null : Mac((BINARY)Marshal.PtrToStructure(r.Client, typeof(BINARY)));
+                }
+                res.Add(d);
+            }
+            DhcpRpcFreeMemory(info);
+        } while (rc == MORE);
+        return res;
+    }
+
+    public static List<Dictionary<string, object>> Clients(string server, uint subnet)
+    {
+        var res = new List<Dictionary<string, object>>();
+        uint resume = 0, read, total, rc;
+        do
+        {
+            IntPtr info;
+            rc = DhcpEnumSubnetClients(server, subnet, ref resume, 65536, out info, out read, out total);
+            Check(rc, "DhcpEnumSubnetClients");
+            if (info == IntPtr.Zero) break;
+            var arr = (CLIENT_ARRAY)Marshal.PtrToStructure(info, typeof(CLIENT_ARRAY));
+            for (int i = 0; i < arr.Num; i++)
+            {
+                IntPtr p = Marshal.ReadIntPtr(new IntPtr(arr.Clients.ToInt64() + i * IntPtr.Size));
+                if (p == IntPtr.Zero) continue;
+                var c = (CLIENT_INFO)Marshal.PtrToStructure(p, typeof(CLIENT_INFO));
+                long ft = ((long)c.Expires.High << 32) | c.Expires.Low;
+                string exp, state = "Active";
+                if (ft == 0) { exp = "INACTIVE"; state = "Inactive"; }
+                else if (c.Expires.High == 0x7FFFFFFF || ft < 0) { exp = "NEVER EXPIRES"; state = "ActiveReservation"; }
+                else { try { exp = DateTime.FromFileTimeUtc(ft).ToString("yyyy-MM-ddTHH:mm:ssZ"); if (DateTime.FromFileTimeUtc(ft) < DateTime.UtcNow) state = "Expired"; } catch { exp = null; } }
+                var d = new Dictionary<string, object>();
+                d["ip"] = Ip(c.Ip); d["mac"] = Mac(c.Hw); d["hostName"] = Str(c.Name);
+                d["addressState"] = state; d["leaseExpiry"] = exp; d["scopeId"] = Ip(subnet);
+                res.Add(d);
+            }
+            DhcpRpcFreeMemory(info);
+        } while (rc == MORE);
+        return res;
+    }
+}
+'@
 
 try {
     $body = @{}
@@ -61,58 +215,28 @@ try {
     }
     $Domain = $Domain.ToUpper()
 
-    # --- DHCP (netsh works against Server 2003)
+    # --- DHCP via dhcpsapi.dll (read-only)
     if ($PartList -contains 'dhcp') {
+        if (-not ('PetraDhcp' -as [type])) { Add-Type -TypeDefinition $dhcpCs }
         $scopes = @(); $leases = @(); $reservations = @()
-
-        # mibinfo: per-scope in use / free counts
-        $stats = @{}
-        $cur = $null
-        foreach ($l in (Netsh-Lines 'show mibinfo')) {
-            if ($l -match "Subnet\s*=\s*($ipRe)") { $cur = $Matches[1]; $stats[$cur] = @{ inUse = 0; free = 0 } }
-            elseif ($cur -and $l -match 'Addresses in use\s*=\s*(\d+)') { $stats[$cur].inUse = [int]$Matches[1] }
-            elseif ($cur -and $l -match 'free Addresses\s*=\s*(\d+)') { $stats[$cur].free = [int]$Matches[1] }
-        }
-
-        # show scope:  192.168.1.0  - 255.255.255.0  -Active   -Name   -Comment
-        foreach ($l in (Netsh-Lines 'show scope')) {
-            if ($l -notmatch "^\s*($ipRe)\s*-\s*($ipRe)\s*-\s*(\w[\w ]*?)\s*-(.*?)-") { continue }
-            $sid = $Matches[1]; $state = $Matches[3].Trim(); $name = $Matches[4].Trim()
-            $st = $stats[$sid]; if (-not $st) { $st = @{ inUse = 0; free = 0 } }
-            $total = $st.inUse + $st.free
-            $pct = 0; if ($total -gt 0) { $pct = [math]::Round(100 * $st.inUse / $total, 1) }
-
-            # ip range
-            $start = $null; $end = $null
-            foreach ($r in (Netsh-Lines "scope $sid show iprange")) {
-                if ($r -match "^\s*($ipRe)\s*-\s*($ipRe)") { $start = $Matches[1]; $end = $Matches[2]; break }
+        foreach ($sc in [PetraDhcp]::Scopes($DhcpServer)) {
+            $subnet = [uint32]$sc['subnet']
+            $scopes += @{ scopeId = $sc['scopeId']; name = $sc['name']; startRange = $sc['startRange']; endRange = $sc['endRange'];
+                state = $sc['state']; inUse = [int]$sc['inUse']; free = [int]$sc['free']; percentInUse = [double]$sc['percentInUse'] }
+            $names = @{}
+            foreach ($c in [PetraDhcp]::Clients($DhcpServer, $subnet)) {
+                if ($c['hostName']) { $names[$c['ip']] = $c['hostName'] }
+                if (-not $c['mac']) { continue }
+                $leases += @{ ip = $c['ip']; mac = $c['mac']; hostName = $c['hostName']; addressState = $c['addressState'];
+                    leaseExpiry = $c['leaseExpiry']; scopeId = $c['scopeId'] }
             }
-            $scopes += @{ scopeId = $sid; name = $name; startRange = $start; endRange = $end; state = $state;
-                inUse = $st.inUse; free = $st.free; percentInUse = $pct }
-
-            # clients level 1:  IP - Mask - UniqueID - Expires -Type- Name
-            foreach ($c in (Netsh-Lines "scope $sid show clients 1")) {
-                if ($c -notmatch "^\s*($ipRe)\s*-\s*$ipRe\s*-\s*([0-9a-fA-F]{2}(?:-?[0-9a-fA-F]{2}){5})-?\s*-\s*(.*?)\s*-\s*(\w)\s*-\s*(.*)$") { continue }
-                $lip = $Matches[1]; $lmac = $Matches[2]; $exp = $Matches[3].Trim(); $lname = $Matches[5].Trim()
-                $state2 = 'Active'
-                if ($exp -match 'INACTIVE') { $state2 = 'Inactive' }
-                elseif ($exp -match 'NEVER') { $state2 = 'ActiveReservation' }
-                $leases += @{ ip = $lip; mac = $lmac; hostName = $lname; addressState = $state2;
-                    leaseExpiry = $exp; scopeId = $sid }
-            }
-
-            # reservations:  192.168.1.5  -  00-11-22-33-44-55-
-            foreach ($r in (Netsh-Lines "scope $sid show reservedip")) {
-                if ($r -notmatch "^\s*($ipRe)\s*-\s*([0-9a-fA-F]{2}(?:-?[0-9a-fA-F]{2}){5})") { continue }
-                $rip = $Matches[1]; $rmac = $Matches[2]
-                $rname = $null
-                foreach ($x in $leases) { if ($x.ip -eq $rip) { $rname = $x.hostName; break } }
-                $reservations += @{ ip = $rip; mac = $rmac; name = $rname; description = $null; scopeId = $sid }
+            foreach ($r in [PetraDhcp]::Elements($DhcpServer, $subnet, 2)) {
+                if (-not $r['mac']) { continue }
+                $reservations += @{ ip = $r['ip']; mac = $r['mac']; name = $names[$r['ip']]; description = $null; scopeId = $sc['scopeId'] }
             }
         }
         $body.dhcp = @{ server = $DhcpServer; domain = $Domain; scopes = $scopes; leases = $leases; reservations = $reservations }
         $summary += "scopes=$($scopes.Count) leases=$($leases.Count) reservations=$($reservations.Count)"
-        if ($scopes.Count -eq 0) { $summary += "netsh-said: $script:scopeRaw" }
     }
 
     # --- AD computers via ADSI (no AD module on 2003-era domains)
