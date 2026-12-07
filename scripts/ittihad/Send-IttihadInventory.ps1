@@ -219,6 +219,7 @@ try {
     if ($PartList -contains 'dhcp') {
         if (-not ('PetraDhcp' -as [type])) { Add-Type -TypeDefinition $dhcpCs }
         $scopes = @(); $leases = @(); $reservations = @()
+        try {
         foreach ($sc in [PetraDhcp]::Scopes($DhcpServer)) {
             $subnet = [uint32]$sc['subnet']
             $scopes += @{ scopeId = $sc['scopeId']; name = $sc['name']; startRange = $sc['startRange']; endRange = $sc['endRange'];
@@ -237,6 +238,7 @@ try {
         }
         $body.dhcp = @{ server = $DhcpServer; domain = $Domain; scopes = $scopes; leases = $leases; reservations = $reservations }
         $summary += "scopes=$($scopes.Count) leases=$($leases.Count) reservations=$($reservations.Count)"
+        } catch { $summary += "dhcp-error: $($_.Exception.Message)" }
     }
 
     # --- AD computers via ADSI (no AD module on 2003-era domains)
