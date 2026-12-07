@@ -20,10 +20,21 @@ $net = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Fu
 Write-Host "Computer: $env:COMPUTERNAME   Domain: $env:USERDOMAIN   OS: $os   PowerShell: $($PSVersionTable.PSVersion)"
 if (-not $net -or $net -lt 378389) { throw ".NET Framework 4.5 or later is needed (for TLS 1.2). Install it, then run this again." }
 Write-Host ".NET 4.5+ OK"
+# netsh "dhcp" context comes with the DHCP management tools (not the DHCP role).
+$probe = (& netsh.exe dhcp help 2>&1 | Out-String)
+if ($probe -match 'was not found') {
+    if (Get-Command Install-WindowsFeature -ErrorAction SilentlyContinue) {
+        Write-Host "Installing DHCP management tools (RSAT-DHCP, tools only - not the DHCP server role)..."
+        Install-WindowsFeature RSAT-DHCP | Out-Null
+    } else { throw "netsh dhcp is missing - install the DHCP Server Tools (RSAT) on this machine, then run again." }
+}
+Write-Host "netsh dhcp OK"
 
 Write-Host "== 2. Copy files to $dst"
 New-Item -ItemType Directory -Force -Path $dst | Out-Null
 Copy-Item (Join-Path $src 'Send-IttihadInventory.ps1') $dst -Force
+$tokDst = Join-Path $dst 'ingest-token.txt'
+if (Test-Path $tokDst) { & icacls $tokDst /grant '*S-1-5-32-544:F' | Out-Null }
 Copy-Item (Join-Path $src 'ingest-token.txt') $dst -Force
 & icacls (Join-Path $dst 'ingest-token.txt') /inheritance:r /grant:r 'SYSTEM:R' '*S-1-5-32-544:R' | Out-Null
 
