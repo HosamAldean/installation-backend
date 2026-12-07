@@ -139,8 +139,11 @@ export async function buildDeviceList(snapshots) {
         if (!row.name && h.name) row.name = h.name.split('.')[0].toUpperCase();
     }
 
-    // --- DHCP leases + reservations
-    const dhcp = snaps.dhcp?.data ?? {};
+    // --- DHCP leases + reservations: petralu's 'dhcp' plus one 'dhcp_<DOMAIN>'
+    // per other domain's DC (Ittihad).
+    const dhcpSnaps = Object.keys(snaps).filter((k) => k === 'dhcp' || k.startsWith('dhcp_'))
+        .map((k) => snaps[k]?.data ?? {});
+    for (const dhcp of dhcpSnaps) {
     for (const l of dhcp.leases ?? []) {
         const mac = normalizeMac(l.mac);
         if (!mac) continue;
@@ -164,6 +167,22 @@ export async function buildDeviceList(snapshots) {
         row.reservation = { ip: r.ip, name: r.name ?? null, description: r.description ?? null };
         row.ip = row.ip || r.ip;
         row.name = row.name || r.name || null;
+    }
+    }
+
+    // Hosts on another subnet (Ittihad over the VPN) have no MAC in the
+    // server's ARP table, so the LAN scan filed them as "ip:<addr>". Fold such
+    // a row into the DHCP row (keyed by MAC) that holds the same address.
+    for (const row of [...rows.values()]) {
+        if (!row.mac || !row.ip || !(row.dhcp || row.reservation)) continue;
+        const ipKey = `ip:${row.ip}`;
+        const ipRow = rows.get(ipKey);
+        if (!ipRow) continue;
+        row.scan = ipRow.scan;
+        if (!row.sources.includes('scan')) row.sources.push('scan');
+        if (ipRow.online) row.online = true;
+        if (ipRow.lastSeen && (!row.lastSeen || ipRow.lastSeen > row.lastSeen)) row.lastSeen = ipRow.lastSeen;
+        rows.delete(ipKey);
     }
 
     // --- AD computers
@@ -356,7 +375,7 @@ export function isPrivateMac(mac) {
 // Site = which network the device is on, from its IP; a device with no IP
 // (AD-only, never seen) falls back to its AD domain. NETWORK_SITES overrides
 // the map: "192.168.20.0/24=PETRALU,192.168.10.0/24=PetraTH".
-const DOMAIN_SITES = { PETRALU: 'PETRALU', PETRATH: 'PetraTH' };
+const DOMAIN_SITES = { PETRALU: 'PETRALU', PETRATH: 'PetraTH', ITTIHADGLASS: 'Ittihad' };
 let siteRanges = null;
 function parseSites() {
     const spec = process.env.NETWORK_SITES || '192.168.20.0/24=PETRALU,192.168.10.0/24=PetraTH';

@@ -64,8 +64,14 @@ router.post("/ingest", async (req, res) => {
         const { dhcp, ad, logons, backup, hygiene, softwareShare } = req.body ?? {};
         const saved = [];
         if (dhcp && typeof dhcp === "object") {
-            await saveSnapshot("dhcp", {
+            // One snapshot per domain, like AD: petralu.local keeps 'dhcp';
+            // another domain's DC (ITTIHAD-DCSRV sends its NetBIOS domain)
+            // gets 'dhcp_<DOMAIN>' so it doesn't overwrite petralu's leases.
+            const dhcpDomain = String(dhcp.domain ?? "").toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 20);
+            const dhcpKey = !dhcpDomain || dhcpDomain === "PETRALU" ? "dhcp" : `dhcp_${dhcpDomain}`;
+            await saveSnapshot(dhcpKey, {
                 server: s(dhcp.server, 100),
+                domain: dhcpDomain || "PETRALU",
                 scopes: list(dhcp.scopes).map((x) => ({
                     scopeId: s(x.scopeId, 45),
                     name: s(x.name, 100),
@@ -92,7 +98,7 @@ router.post("/ingest", async (req, res) => {
                     scopeId: s(x.scopeId, 45),
                 })),
             });
-            saved.push("dhcp");
+            saved.push(dhcpKey);
         }
         if (ad && typeof ad === "object") {
             // One snapshot per domain: petralu.local keeps 'ad'; another
@@ -595,13 +601,14 @@ router.get("/overview", async (req, res) => {
             ingestConfigured: Boolean(process.env.NETWORK_INGEST_TOKEN),
             sources: Object.fromEntries(
                 ["lan_scan", "meraki_devices", "meraki_clients", "meraki_uplinks", "meraki_vpn", "dhcp", "ad",
-                    ...Object.keys(snaps).filter((k) => k.startsWith("ad_") || k.startsWith("logons_")).sort()]
+                    ...Object.keys(snaps).filter((k) => k.startsWith("ad_") || k.startsWith("dhcp_") || k.startsWith("logons_")).sort()]
                     .map((k) => [k, sourceInfo(snaps[k])]),
             ),
             merakiDevices,
             uplinks,
             vpn,
-            dhcpScopes: snaps.dhcp?.data?.scopes ?? [],
+            dhcpScopes: Object.keys(snaps).filter((k) => k === "dhcp" || k.startsWith("dhcp_")).sort()
+                .flatMap((k) => snaps[k]?.data?.scopes ?? []),
             monitor: {
                 total: targets.filter((t) => t.enabled).length,
                 up: targets.filter((t) => t.enabled && t.status === "up").length,

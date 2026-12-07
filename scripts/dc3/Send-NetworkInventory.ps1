@@ -21,6 +21,8 @@
                                                      (DC3 + PETRATH-DC01)
   Since 2026-11-25: PETRA-DC3 -Parts dhcp,ad,logons,hygiene;
   PETRATH-DC01 -Parts ad,logons,hygiene
+  Since 2026-12-07: ITTIHAD-DCSRV (IttihadGlass.local, 192.168.1.1, no trust,
+  set up locally) -Parts dhcp,ad,logons
 
   READ-ONLY on the DC: Get-DhcpServerv4*, Get-ADComputer, Get-WinEvent.
   Nothing on the DC or in AD is changed.
@@ -94,7 +96,10 @@ try {
                 }
             }
         }
-        $body.dhcp = [ordered]@{ server = $env:COMPUTERNAME; scopes = $scopes; leases = $leases; reservations = $reservations }
+        # NetBIOS domain: the server keeps one DHCP list per domain (petralu = "dhcp",
+        # Ittihad = "dhcp_ITTIHADGLASS").
+        $dhcpDomain = try { (Get-ADDomain -ErrorAction Stop).NetBIOSName } catch { $env:USERDOMAIN }
+        $body.dhcp = [ordered]@{ server = $env:COMPUTERNAME; domain = $dhcpDomain; scopes = $scopes; leases = $leases; reservations = $reservations }
         $summary += "scopes=$($scopes.Count) leases=$($leases.Count) reservations=$($reservations.Count)"
     }
 
