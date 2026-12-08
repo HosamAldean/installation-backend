@@ -4,7 +4,7 @@
 // from, and see reports for. Company and department data lives in ERP
 // PayEmp (Comp_num, Work_place), not InsUser, so this is always a live
 // SQL Server lookup -- same pattern as utils/supervisorLookup.js.
-import { withSqlRetry } from "../config/db.js";
+import { withSqlRetry, sequelizeUtf8 } from "../config/db.js";
 import { User } from "../models/User.js";
 import { PermissionGrant } from "../models/PermissionGrant.js";
 import { PERMISSIONS } from "../constants/permissions.js";
@@ -26,12 +26,20 @@ const SQL_DB = process.env.MSSQL1_DB;
 // place (so also no factory-manager stage): 100608 (Warehouses 6200, ERP
 // supervisor in Accounting) -- manager -> general hr, per explicit
 // direction 2026-10-21.
-const FACTORY_EXCLUDED_EMP_NOS = [100608];
-export const FACTORY_WHERE = "((Comp_num = 1 AND (Work_place BETWEEN 6000 AND 6999 OR Work_place = 8001)) OR Comp_num = 2)"
-    + ` AND Emp_num NOT IN (${FACTORY_EXCLUDED_EMP_NOS.join(",")})`;
+// Since 2026-12-08 this list (and the approvers below) is editable on the
+// Approval Rules page -- see refreshApprovalRules at the bottom; the values
+// here are only the defaults used until/unless the DB tables answer.
+const FACTORY_SCOPE_WHERE = "((Comp_num = 1 AND (Work_place BETWEEN 6000 AND 6999 OR Work_place = 8001)) OR Comp_num = 2)";
+let FACTORY_EXCLUDED_EMP_NOS = [100608];
+function buildFactoryWhere() {
+    return FACTORY_EXCLUDED_EMP_NOS.length
+        ? `${FACTORY_SCOPE_WHERE} AND Emp_num NOT IN (${FACTORY_EXCLUDED_EMP_NOS.join(",")})`
+        : FACTORY_SCOPE_WHERE;
+}
+export let FACTORY_WHERE = buildFactoryWhere();
 const ITTIHAD_WHERE = "Comp_num = 10";
 // Everyone not in either of the above two.
-const GENERAL_WHERE = `NOT (${FACTORY_WHERE}) AND Comp_num <> 10`;
+let GENERAL_WHERE = `NOT (${FACTORY_WHERE}) AND Comp_num <> 10`;
 
 // role -> SQL WHERE fragment against PayEmp -- full scope for accounts,
 // hr-queue requests, and reports alike. hr used to be split into two
@@ -109,13 +117,13 @@ export async function getHrReviewerUserIds(requesterEmpNo) {
 // (FACTORY_WHERE) except the 300xxx numbers (Iron Production staff). The
 // factory manager is a fixed employee number -- 100254, head of
 // Work_place 6000 (Industrial Complex) -- not a job code, as requested.
-export const FACTORY_MANAGER_EMP_NO = 100254;
+export let FACTORY_MANAGER_EMP_NO = 100254;
 
 // Individual factory employees who skip the factory-manager stage (manager
 // -> HR only). 201855 (Iron Production 8001, but a 2xxxxx number so the
 // 300 rule below misses him) added 2026-12-08 at the user's direction --
 // this employee only, not all of Iron Production.
-const FACTORY_MGR_EXEMPT_EMP_NOS = [201855];
+let FACTORY_MGR_EXEMPT_EMP_NOS = [201855];
 
 // Second-approval stage for Ittihad installation (per explicit direction
 // 2026-10-20): any manager approval made by someone in Work_place 1364
@@ -127,8 +135,7 @@ const FACTORY_MGR_EXEMPT_EMP_NOS = [201855];
 // of the two approvers a pending request waits on is derived by
 // secondStageApproverFor below.
 export const SECOND_APPROVAL_SOURCE_WORK_PLACES = [1364];
-export const INSTALLATION_SECOND_APPROVER_EMP_NO = 554;
-const SECOND_APPROVER_EMP_NOS = [FACTORY_MANAGER_EMP_NO, INSTALLATION_SECOND_APPROVER_EMP_NO];
+export let INSTALLATION_SECOND_APPROVER_EMP_NO = 554;
 
 // Active employees whose approval triggers the 554 stage.
 export async function getSecondApprovalSourceEmpNos() {
@@ -151,7 +158,7 @@ async function hasActiveAccount(empNo) {
 // (manager -> 554 -> 100254). Transport only; other Ittihad request types
 // are unchanged. Skipped when 100254 is the requester, already approved
 // as the manager, or has no active account.
-export const ITTIHAD_TRANSPORT_APPROVER_EMP_NO = FACTORY_MANAGER_EMP_NO;
+export let ITTIHAD_TRANSPORT_APPROVER_EMP_NO = 100254;
 
 async function ittihadTransportApproverApplies(type, requester, managerApprover) {
     if (type !== "transport") return false;
@@ -217,7 +224,8 @@ export function isAwaitingThirdApproval(request) {
 }
 
 export function isSecondApproverEmpNo(empNo) {
-    return SECOND_APPROVER_EMP_NOS.includes(parseInt(empNo));
+    const n = parseInt(empNo);
+    return n === FACTORY_MANAGER_EMP_NO || n === INSTALLATION_SECOND_APPROVER_EMP_NO || n === ITTIHAD_TRANSPORT_APPROVER_EMP_NO;
 }
 
 // Active InsUser accounts for one second-stage approver.
@@ -330,3 +338,58 @@ export async function getEmpNosByPrefixGroup(group) {
         : "CAST(Emp_num AS VARCHAR) NOT LIKE '100%'";
     return empNosForWhere(cond);
 }
+
+// ============================================================
+// Approval Rules page (2026-12-08): per-employee exceptions and the fixed
+// approvers live in HrApprovalExceptions / HrApprovalSettings (app-owned
+// tables, scripts/create-hr-approval-rules-tables.js). Loaded into the
+// module-level values above (ES module live bindings, so importers see
+// changes) every minute and right after an edit. If the tables can't be
+// read, the last good values -- initially the defaults above -- stay.
+// ============================================================
+export const APPROVAL_SETTING_KEYS = ["factory_manager", "installation_second_approver", "ittihad_transport_approver"];
+export const APPROVAL_EXCEPTION_TYPES = ["skip_factory_mgr", "route_general_hr"];
+
+export function currentApprovalRules() {
+    return {
+        factory_manager: FACTORY_MANAGER_EMP_NO,
+        installation_second_approver: INSTALLATION_SECOND_APPROVER_EMP_NO,
+        ittihad_transport_approver: ITTIHAD_TRANSPORT_APPROVER_EMP_NO,
+        skip_factory_mgr: [...FACTORY_MGR_EXEMPT_EMP_NOS],
+        route_general_hr: [...FACTORY_EXCLUDED_EMP_NOS],
+    };
+}
+
+function applyApprovalRules({ settings, exceptions }) {
+    const num = (v, fallback) => (Number.isInteger(v) && v > 0 ? v : fallback);
+    FACTORY_MANAGER_EMP_NO = num(settings.factory_manager, FACTORY_MANAGER_EMP_NO);
+    INSTALLATION_SECOND_APPROVER_EMP_NO = num(settings.installation_second_approver, INSTALLATION_SECOND_APPROVER_EMP_NO);
+    ITTIHAD_TRANSPORT_APPROVER_EMP_NO = num(settings.ittihad_transport_approver, ITTIHAD_TRANSPORT_APPROVER_EMP_NO);
+    FACTORY_MGR_EXEMPT_EMP_NOS = exceptions.skip_factory_mgr;
+    FACTORY_EXCLUDED_EMP_NOS = exceptions.route_general_hr;
+    FACTORY_WHERE = buildFactoryWhere();
+    GENERAL_WHERE = `NOT (${FACTORY_WHERE}) AND Comp_num <> 10`;
+    HR_ROLE_WHERE.hr_factory = FACTORY_WHERE;
+    HR_ROLE_WHERE.hr = GENERAL_WHERE;
+}
+
+let rulesLoadedOnce = false;
+export async function refreshApprovalRules() {
+    try {
+        const [settingRows] = await sequelizeUtf8.query("SELECT settingKey, empNo FROM HrApprovalSettings");
+        const [exceptionRows] = await sequelizeUtf8.query("SELECT empNo, exceptionType FROM HrApprovalExceptions");
+        const settings = Object.fromEntries(settingRows.map((r) => [r.settingKey, Number(r.empNo)]));
+        const exceptions = Object.fromEntries(APPROVAL_EXCEPTION_TYPES.map((t) => [t, []]));
+        for (const r of exceptionRows) exceptions[r.exceptionType]?.push(Number(r.empNo));
+        applyApprovalRules({ settings, exceptions });
+        rulesLoadedOnce = true;
+        return true;
+    } catch (err) {
+        if (!rulesLoadedOnce) console.error("⚠️ Approval rules tables not readable, using built-in defaults:", err.message);
+        rulesLoadedOnce = true;
+        return false;
+    }
+}
+
+refreshApprovalRules();
+setInterval(refreshApprovalRules, 60 * 1000).unref();

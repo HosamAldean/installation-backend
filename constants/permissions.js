@@ -180,6 +180,9 @@ export const PERMISSIONS = Object.freeze({
     // HR side of the employee <-> HR chat (routes/hrChat.js), scoped like
     // the HR queue. The employee side needs no key (linked payroll record).
     HR_CHAT: 'hr.chat',
+    // Approval Rules page (2026-12-08): per-employee routing exceptions and
+    // the fixed approvers (factory manager, 554, Ittihad transport).
+    HR_APPROVAL_RULES: 'hr.approval_rules',
 
     // Production planning (2026-12-08): read-only factory workforce
     // availability -- upcoming leaves/departures (no reasons/attachments)
@@ -408,6 +411,7 @@ export const PERMISSION_GROUPS = [
         roles: ['hr_factory', 'hr_ittihad', 'hr', 'hr_manager', 'accounting', 'accounting_manager', 'accounting_ittihad', 'gm'],
         items: [
             { key: PERMISSIONS.HR_REQUESTS_QUEUE, labelKey: 'hrQueue' },
+            { key: PERMISSIONS.HR_APPROVAL_RULES, labelKey: 'hrApprovalRules' },
             { key: PERMISSIONS.ACCOUNTING_REQUESTS_QUEUE, labelKey: 'financeQueue' },
             { key: PERMISSIONS.HR_REPORTS_SUMMARY, labelKey: 'hrReportsSummary' },
             { key: PERMISSIONS.HR_REPORTS_TRANSPORT, labelKey: 'hrReportsTransport' },
