@@ -83,6 +83,7 @@ import payslipRouter from "./routes/payslip.js";
 import hrReportsRouter from "./routes/hrReports.js";
 import productionWorkforceRouter from "./routes/productionWorkforce.js";
 import hrApprovalRulesRouter from "./routes/hrApprovalRules.js";
+import rolesRouter from "./routes/roles.js";
 import ittihadAttendanceRouter from "./routes/ittihadAttendance.js";
  // follow-up module
 
@@ -340,6 +341,7 @@ app.use("/api/payslip", payslipRouter);
 app.use("/api/hr-reports", hrReportsRouter);
 app.use("/api/production-workforce", productionWorkforceRouter);
 app.use("/api/hr-approval-rules", hrApprovalRulesRouter);
+app.use("/api/roles", rolesRouter);
 app.use("/api/ittihad-attendance", ittihadAttendanceRouter);
 
 app.use("/api", apiRouter);

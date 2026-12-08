@@ -1,5 +1,6 @@
 ﻿import express from 'express';
 import { User } from '../models/User.js';
+import { isCustomAdminOnlyRole } from "../utils/roles.js";
 import { UserAccountAudit } from '../models/UserAccountAudit.js';
 import { getSqlPool } from '../config/db.js';
 import { Op } from 'sequelize'
@@ -58,6 +59,8 @@ const requireResetPassword = requirePermission(PERMISSIONS.USERS_RESET_PASSWORD)
 // an actual admin may grant either or touch an existing Mix account.
 // it_manager/it_support (2026-11-03) likewise -- IT staff see license
 // invoices and will get more IT tools, so only admin hands those out.
+// Custom roles from the Roles page (2026-12-08) marked "admin only" join
+// this tier too -- see isPrivilegedRole.
 const PRIVILEGED_ROLES = ['admin', 'hr', 'hr_manager', 'hr_factory', 'hr_ittihad', 'mix_employee', 'mix_manager', 'it_manager', 'it_support', 'production_planning_manager'];
 
 // Further restricts which roles specific manager roles may assign, on top
@@ -73,6 +76,10 @@ const PRIVILEGED_ROLES = ['admin', 'hr', 'hr_manager', 'hr_factory', 'hr_ittihad
 const ROLE_ASSIGNABLE_ROLES = {
     installation_manager: ['employee', 'installation_manager', 'installation_employee', 'installation_supervisor'],
 };
+
+async function isPrivilegedRole(role) {
+    return (await isPrivilegedRole(role)) || (await isCustomAdminOnlyRole(role));
+}
 
 function isRoleAssignable(actorRole, targetRole) {
     const allowed = ROLE_ASSIGNABLE_ROLES[actorRole];
@@ -228,7 +235,7 @@ router.post('/', requireAuth, requireManageUsers, requireCreateUsers, async (req
         const { empNo, role = 'installation_employee', teamId: bodyTeamId, password: bodyPassword, assignedStore } = req.body;
         const isAdmin = req.user.role === 'admin';
 
-        if (!isAdmin && PRIVILEGED_ROLES.includes(role)) {
+        if (!isAdmin && (await isPrivilegedRole(role))) {
             return res.status(403).json({ success: false, message: 'Only an admin can assign this role' });
         }
         if (!isAdmin && !isRoleAssignable(req.user.role, role)) {
@@ -368,7 +375,7 @@ router.patch('/:id', requireAuth, async (req, res) => {
             // A manager may never touch an existing hr/admin account, even
             // if PayEmp.Supervisor_No happens to say they supervise that
             // person -- only an actual admin can manage privileged accounts.
-            if (PRIVILEGED_ROLES.includes(user.role)) {
+            if ((await isPrivilegedRole(user.role))) {
                 return res.status(403).json({ success: false, message: 'Forbidden' });
             }
             const targetEmpNo = Number(user.username);
@@ -379,7 +386,7 @@ router.patch('/:id', requireAuth, async (req, res) => {
         }
         // hr touching an existing admin/hr account is still blocked, even
         // though hr has company-wide scope for ordinary employees.
-        if (hasScope && !isAdmin && !isSelf && PRIVILEGED_ROLES.includes(user.role)) {
+        if (hasScope && !isAdmin && !isSelf && (await isPrivilegedRole(user.role))) {
             return res.status(403).json({ success: false, message: 'Forbidden' });
         }
 
@@ -410,7 +417,7 @@ router.patch('/:id', requireAuth, async (req, res) => {
         // touch, not just admin
         if (hasScope || isManagerOfTarget) {
             if (role !== undefined) {
-                if (!isAdmin && PRIVILEGED_ROLES.includes(role)) {
+                if (!isAdmin && (await isPrivilegedRole(role))) {
                     return res.status(403).json({ success: false, message: 'Only an admin can assign this role' });
                 }
                 if (!isAdmin && !isRoleAssignable(req.user.role, role)) {
@@ -469,7 +476,7 @@ router.post('/:id/reset-password', requireAuth, requireResetPassword, async (req
         // always off-limits, and anyone without company-wide scope needs
         // a real supervisor/HR relationship to the target.
         if (req.user.role !== 'admin') {
-            if (PRIVILEGED_ROLES.includes(user.role)) {
+            if ((await isPrivilegedRole(user.role))) {
                 return res.status(403).json({ success: false, message: 'Forbidden' });
             }
             if (!hasCompanyWideScope(req.user.role)) {

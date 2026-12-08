@@ -8,6 +8,7 @@ import { authenticateToken, authorizeRoles } from '../middleware/auth.js';
 import { PermissionGrant } from '../models/PermissionGrant.js';
 import { PermissionGrantAudit } from '../models/PermissionGrantAudit.js';
 import { invalidatePermissionsCache } from '../middleware/permissions.js';
+import { getAssignableRoles, getCustomRoleKeys } from '../utils/roles.js';
 import {
     PERMISSION_LIST,
     PERMISSION_GROUPS,
@@ -24,10 +25,13 @@ router.get('/', async (req, res) => {
     const grants = await PermissionGrant.findAll({
         attributes: ['role', 'permissionKey'],
     });
+    // Custom roles (Roles page) are permissions-only, so they get a column
+    // in every module's grid.
+    const custom = await getCustomRoleKeys();
     res.json({
-        groups: PERMISSION_GROUPS,
+        groups: PERMISSION_GROUPS.map((g) => ({ ...g, roles: [...g.roles, ...custom.filter((r) => !g.roles.includes(r))] })),
         keys: PERMISSION_LIST,
-        roles: ASSIGNABLE_ROLES,
+        roles: await getAssignableRoles(),
         grants: grants.map((g) => ({ role: g.role, permissionKey: g.permissionKey })),
     });
 });
@@ -36,7 +40,7 @@ router.get('/', async (req, res) => {
 router.put('/', async (req, res) => {
     const { role, permissionKey, granted } = req.body;
 
-    if (!ASSIGNABLE_ROLES.includes(role)) {
+    if (!(await getAssignableRoles()).includes(role)) {
         return res.status(400).json({ success: false, message: 'Unknown role' });
     }
     if (!VALID_KEYS.has(permissionKey)) {

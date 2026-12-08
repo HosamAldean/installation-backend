@@ -1,5 +1,6 @@
 ﻿// backend/routes/auth.js
 import express from 'express';
+import { getRoleInfo } from '../utils/roles.js';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv';
@@ -434,6 +435,13 @@ router.get('/me', authenticateToken, async (req, res) => {
 
         const payload = user.toJSON();
         payload.permissions = await getPermissionsForRole(payload.role);
+        // Roles page (2026-12-08): label + landing page from AppRoles. A
+        // custom role with no landing page set goes to /profile.
+        const roleInfo = await getRoleInfo(payload.role);
+        payload.roleLabelEn = roleInfo?.labelEn ?? null;
+        payload.roleLabelAr = roleInfo?.labelAr ?? null;
+        payload.roleIsCustom = roleInfo ? !roleInfo.builtIn : false;
+        payload.roleHomePath = roleInfo?.homePath || (roleInfo && !roleInfo.builtIn ? '/profile' : null);
 
         res.json({ user: payload });
     } catch (err) {
