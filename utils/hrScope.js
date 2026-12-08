@@ -111,6 +111,12 @@ export async function getHrReviewerUserIds(requesterEmpNo) {
 // Work_place 6000 (Industrial Complex) -- not a job code, as requested.
 export const FACTORY_MANAGER_EMP_NO = 100254;
 
+// Individual factory employees who skip the factory-manager stage (manager
+// -> HR only). 201855 (Iron Production 8001, but a 2xxxxx number so the
+// 300 rule below misses him) added 2026-12-08 at the user's direction --
+// this employee only, not all of Iron Production.
+const FACTORY_MGR_EXEMPT_EMP_NOS = [201855];
+
 // Second-approval stage for Ittihad installation (per explicit direction
 // 2026-10-20): any manager approval made by someone in Work_place 1364
 // ("مشرف أعمال التركيب", installation works supervisor -- today 978) also
@@ -189,6 +195,7 @@ export async function getSecondApproverEmpNo(requesterEmpNo, managerApproverEmpN
     if (requester === FACTORY_MANAGER_EMP_NO) return null;
     if (managerApprover === FACTORY_MANAGER_EMP_NO) return null;
     if (String(requester).startsWith("300")) return null;
+    if (FACTORY_MGR_EXEMPT_EMP_NOS.includes(requester)) return null;
     if (!(await isInHrScope("hr_factory", requester))) return null;
     return (await hasActiveAccount(FACTORY_MANAGER_EMP_NO)) ? FACTORY_MANAGER_EMP_NO : null;
 }
