@@ -58,7 +58,7 @@ const requireResetPassword = requirePermission(PERMISSIONS.USERS_RESET_PASSWORD)
 // an actual admin may grant either or touch an existing Mix account.
 // it_manager/it_support (2026-11-03) likewise -- IT staff see license
 // invoices and will get more IT tools, so only admin hands those out.
-const PRIVILEGED_ROLES = ['admin', 'hr', 'hr_manager', 'hr_factory', 'hr_ittihad', 'mix_employee', 'mix_manager', 'it_manager', 'it_support'];
+const PRIVILEGED_ROLES = ['admin', 'hr', 'hr_manager', 'hr_factory', 'hr_ittihad', 'mix_employee', 'mix_manager', 'it_manager', 'it_support', 'production_planning_manager'];
 
 // Further restricts which roles specific manager roles may assign, on top
 // of the PRIVILEGED_ROLES block above -- e.g. installation_manager can

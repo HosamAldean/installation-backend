@@ -15,7 +15,7 @@ let cache = { at: 0, set: null };
 
 // 1900-01-06 was a Saturday, so (days since then) % 7 = 0 is a Saturday,
 // independent of SQL Server's DATEFIRST/language settings.
-async function loadSaturdayOffSet() {
+export async function loadSaturdayOffSet() {
     if (cache.set && Date.now() - cache.at < CACHE_MS) return cache.set;
     try {
         const r = await withSqlRetry("erp", (pool) => pool.request().query(`

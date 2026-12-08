@@ -17,6 +17,7 @@ import { activityAudit, ensureActivityAuditTable } from './middleware/activityAu
 import { startAuditRetention } from './services/auditRetention.js';
 import { startSecurityMonitor } from './services/securityMonitor.js';
 import { startItLicenseMonitor } from './services/itLicenseMonitor.js';
+import { startProductionWorkforceDigest } from './services/productionWorkforceDigest.js';
 import { startNetworkMonitor } from './services/networkMonitor.js';
 import { startItOpsMonitor } from './services/itOps.js';
 import { startLanScan } from './services/lanScan.js';
@@ -80,6 +81,7 @@ import hrEmployeesRouter from "./routes/hrEmployees.js";
 import hrChatRouter from "./routes/hrChat.js";
 import payslipRouter from "./routes/payslip.js";
 import hrReportsRouter from "./routes/hrReports.js";
+import productionWorkforceRouter from "./routes/productionWorkforce.js";
 import ittihadAttendanceRouter from "./routes/ittihadAttendance.js";
  // follow-up module
 
@@ -335,6 +337,7 @@ app.use("/api/hr-employees", hrEmployeesRouter);
 app.use("/api/hr-chat", hrChatRouter);
 app.use("/api/payslip", payslipRouter);
 app.use("/api/hr-reports", hrReportsRouter);
+app.use("/api/production-workforce", productionWorkforceRouter);
 app.use("/api/ittihad-attendance", ittihadAttendanceRouter);
 
 app.use("/api", apiRouter);
@@ -522,6 +525,7 @@ import http from "http";
     } else {
         startSecurityMonitor();
         startItLicenseMonitor();
+        startProductionWorkforceDigest();
         startNetworkMonitor();
         startItOpsMonitor();
         startLanScan();

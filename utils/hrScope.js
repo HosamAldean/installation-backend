@@ -27,7 +27,7 @@ const SQL_DB = process.env.MSSQL1_DB;
 // supervisor in Accounting) -- manager -> general hr, per explicit
 // direction 2026-10-21.
 const FACTORY_EXCLUDED_EMP_NOS = [100608];
-const FACTORY_WHERE = "((Comp_num = 1 AND (Work_place BETWEEN 6000 AND 6999 OR Work_place = 8001)) OR Comp_num = 2)"
+export const FACTORY_WHERE = "((Comp_num = 1 AND (Work_place BETWEEN 6000 AND 6999 OR Work_place = 8001)) OR Comp_num = 2)"
     + ` AND Emp_num NOT IN (${FACTORY_EXCLUDED_EMP_NOS.join(",")})`;
 const ITTIHAD_WHERE = "Comp_num = 10";
 // Everyone not in either of the above two.

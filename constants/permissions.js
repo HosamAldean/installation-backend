@@ -181,6 +181,12 @@ export const PERMISSIONS = Object.freeze({
     // the HR queue. The employee side needs no key (linked payroll record).
     HR_CHAT: 'hr.chat',
 
+    // Production planning (2026-12-08): read-only factory workforce
+    // availability -- upcoming leaves/departures (no reasons/attachments)
+    // plus ERP attendance history, and the daily morning summary push
+    // (services/productionWorkforceDigest.js) goes to roles holding it.
+    PRODUCTION_WORKFORCE: 'production.workforce',
+
     // Lookups (routes/lookups.js) -- VIEW only. Editing reference data
     // stays hardcoded admin-only (authorizeRoles('admin')), not migrated
     // here on purpose -- see that route file's own comment.
@@ -256,6 +262,7 @@ export const ASSIGNABLE_ROLES = [
     'hr_ittihad',
     'hr',
     'hr_manager',
+    'production_planning_manager',
     'it_manager',
     'it_support',
 ];
@@ -447,6 +454,14 @@ export const PERMISSION_GROUPS = [
             { key: PERMISSIONS.USERS_MANAGE, labelKey: 'usersManage' },
             { key: PERMISSIONS.USERS_CREATE, labelKey: 'usersCreate' },
             { key: PERMISSIONS.USERS_RESET_PASSWORD, labelKey: 'usersResetPassword' },
+        ],
+    },
+    {
+        module: 'productionPlanning',
+        label: 'Production planning',
+        roles: ['production_planning_manager', 'production', 'gm', 'hr_factory', 'hr_manager'],
+        items: [
+            { key: PERMISSIONS.PRODUCTION_WORKFORCE, labelKey: 'productionWorkforce' },
         ],
     },
     {
