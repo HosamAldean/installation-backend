@@ -118,7 +118,6 @@ const staticAllowedOrigins = [
     'https://192.168.20.77:5173',
     'http://localhost:5173',
     'http://192.168.20.77:5173',
-    'https://petralu.duckdns.org:5173',
     // PETRA-APP server behind Caddy (2026-11-03)
     'https://petralu.net',
     'https://www.petralu.net',
@@ -392,7 +391,6 @@ app.use((err, req, res, next) => {
 import fs from "fs";
 import https from "https";
 import http from "http";
-import tls from "tls";
 
 (async () => {
     try {
@@ -408,31 +406,9 @@ import tls from "tls";
             cert: fs.readFileSync(path.join(process.cwd(), "localhost+1.pem")),
         };
 
-        // Real, publicly-trusted cert (Let's Encrypt via win-acme + DuckDNS)
-        // for the public hostname -- mobile devices and browsers off this
-        // machine don't trust the mkcert CA at all, so the public-facing
-        // domain needs its own real cert. Selected via SNI so both certs
-        // can be served from the same port depending on which hostname the
-        // client actually requested.
-        const duckDnsCertDir = path.join(process.cwd(), "certs", "duckdns");
-        let duckDnsSecureContext = null;
-        try {
-            duckDnsSecureContext = tls.createSecureContext({
-                key: fs.readFileSync(path.join(duckDnsCertDir, "petralu.duckdns.org-key.pem")),
-                cert: fs.readFileSync(path.join(duckDnsCertDir, "petralu.duckdns.org-chain.pem")),
-            });
-        } catch (err) {
-            console.warn("⚠️  DuckDNS certificate not loaded, falling back to mkcert for all hosts:", err.message);
-        }
-        if (duckDnsSecureContext) {
-            sslOptions.SNICallback = (servername, cb) => {
-                if (servername === "petralu.duckdns.org") {
-                    cb(null, duckDnsSecureContext);
-                } else {
-                    cb(null, tls.createSecureContext(sslOptions));
-                }
-            };
-        }
+        // Public traffic now arrives via Caddy on PETRA-APP (app.petralu.net,
+        // its own Let's Encrypt cert); the old petralu.duckdns.org SNI cert
+        // was retired 2026-12-08.
 
         // HTTPS Server
         // .listen() binds asynchronously -- a failure (EADDRINUSE from the

@@ -746,10 +746,10 @@ router.put("/force-logout/:userId", async (req, res) => {
 });
 
 // Same origin as the mobile update page (UPDATE_PAGE_URL) -- the public,
-// off-LAN-reachable hostname (petralu.duckdns.org), not a relative path.
+// off-LAN-reachable hostname (app.petralu.net), not a relative path.
 // Used below as a genuine end-to-end reachability check: if THIS backend
 // can round-trip a request to itself through that public hostname, the
-// whole external path (DuckDNS -> port-forward/tunnel -> this process) is
+// whole external path (public DNS -> Caddy -> this process) is
 // actually working, which is exactly what the external tunnel-health
 // monitor script is trying to answer -- just via a mechanism this app can
 // run itself, with no dependency on the devtunnel CLI being installed/
