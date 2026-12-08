@@ -31,7 +31,7 @@ import {
     HrVisitReportRow,
 } from "../models/index.js";
 import { isSupervisorOf, getSupervisedEmpNos, hasRealSupervisor, getEmpNosWithoutRealSupervisor, getSupervisorUserId, getFallbackManagerUserIds, isGeneralManager } from "../utils/supervisorLookup.js";
-import { isHrScopedRole, isInHrScope, getHrQueueEmpNos, isInHrQueueScope, getHrReviewerUserIds, getFinanceReviewerUserIds, filterByFinanceScope, isInFinanceScope, getGmReviewerUserIds, getSecondApproverEmpNo, getThirdApproverEmpNo, isAwaitingThirdApproval, getSecondApprovalSourceEmpNos, secondStageApproverFor, isSecondApproverEmpNo, getUserIdsForEmpNo, INSTALLATION_SECOND_APPROVER_EMP_NO, ITTIHAD_TRANSPORT_APPROVER_EMP_NO, isEligibleForVisitReport } from "../utils/hrScope.js";
+import { isHrScopedRole, isInHrScope, getHrQueueEmpNos, isInHrQueueScope, getHrReviewerUserIds, getFinanceReviewerUserIds, filterByFinanceScope, isInFinanceScope, getGmReviewerUserIds, resolveSecondApprover, awaitedSecondApprover, recordCustomApprover, getCustomApprover, getCustomAssignments, isBuiltInSecondApproverEmpNo, getThirdApproverEmpNo, isAwaitingThirdApproval, getSecondApprovalSourceEmpNos, secondStageApproverFor, isSecondApproverEmpNo, getUserIdsForEmpNo, INSTALLATION_SECOND_APPROVER_EMP_NO, ITTIHAD_TRANSPORT_APPROVER_EMP_NO, isEligibleForVisitReport } from "../utils/hrScope.js";
 import { resolveEmployeeNames, resolveVacationBalances } from "../utils/employeeLookup.js";
 import { resolveUserNames } from "../utils/userLookup.js";
 import { resolveProjectLabels, withProjectDisplay } from "../utils/projectLookup.js";
@@ -107,7 +107,7 @@ async function notifyGmReviewers({ title, body }) {
 // A manager just moved this request to pending_factory_mgr (the second-
 // approval stage) -- tell the requester where it stands and the second
 // approver (see secondStageApproverFor) that it's their turn.
-async function notifyAwaitingFactoryManager(request, { title, noun }) {
+async function notifyAwaitingFactoryManager(request, { title, noun, type }) {
     const third = isAwaitingThirdApproval(request);
     sendPushToUser(request.requesterUserId, {
         title,
@@ -116,7 +116,7 @@ async function notifyAwaitingFactoryManager(request, { title, noun }) {
             : `Your manager approved your ${noun} — now awaiting second approval.`,
     });
     try {
-        const approver = secondStageApproverFor(request, await getSecondApprovalSourceEmpNos());
+        const approver = await awaitedSecondApprover(request, type);
         const ids = await getUserIdsForEmpNo(approver);
         ids.forEach((id) => sendPushToUser(id, {
             title: `${noun.charAt(0).toUpperCase() + noun.slice(1)} awaiting your second approval`,
@@ -183,11 +183,26 @@ function isFactoryManagerCaller(req) {
 // request 554 already approved (still pending_factory_mgr, see
 // isAwaitingThirdApproval) belongs to 100254, not 554. The history view
 // (pending=false, factoryMgrDecidedAt set) keeps it under 554's decisions.
-async function secondStageWhereForCaller(req, { pending = false } = {}) {
+// Custom approval rules (HrRequestApprovers, see utils/hrScope.js): rows a
+// custom rule assigned go only to that approver and are taken out of the
+// built-in approvers' lists. type = request type ("leave", ...).
+async function secondStageWhereForCaller(req, { pending = false, type = null } = {}) {
     if (req.user.role === "admin") return {};
     if (!isSecondApproverEmpNo(req.user.assignedEmpNo)) return null;
+    const callerEmpNo = parseInt(req.user.assignedEmpNo);
+    const assignments = type ? await getCustomAssignments(type) : [];
+    const mineCustom = assignments.filter((a) => a.approverEmpNo === callerEmpNo).map((a) => a.requestId);
+    const allCustom = assignments.map((a) => a.requestId);
+    const builtIn = isBuiltInSecondApproverEmpNo(callerEmpNo) ? await builtInSecondStageWhere(callerEmpNo, pending) : null;
+    if (builtIn && allCustom.length) builtIn[Op.and] = [...(builtIn[Op.and] || []), { id: { [Op.notIn]: allCustom } }];
+    if (builtIn && mineCustom.length) return { [Op.or]: [builtIn, { id: mineCustom }] };
+    if (builtIn) return builtIn;
+    return { id: mineCustom.length ? mineCustom : [-1] };
+}
+
+async function builtInSecondStageWhere(callerEmpNo, pending) {
     const sources = await getSecondApprovalSourceEmpNos();
-    if (parseInt(req.user.assignedEmpNo) === INSTALLATION_SECOND_APPROVER_EMP_NO) {
+    if (callerEmpNo === INSTALLATION_SECOND_APPROVER_EMP_NO) {
         const where = { managerApproverEmpNo: sources.length ? sources : [-1] };
         if (pending) where.factoryMgrDecision = null;
         return where;
@@ -209,7 +224,8 @@ async function secondStageWhereForCaller(req, { pending = false } = {}) {
 async function applyManagerStageDecision(req, res, request, decision, note, nextStatus, type = null) {
     const callerEmpNo = req.user.assignedEmpNo ? parseInt(req.user.assignedEmpNo) : null;
     if (request.status === "pending_factory_mgr") {
-        const approver = secondStageApproverFor(request, await getSecondApprovalSourceEmpNos());
+        const approver = await awaitedSecondApprover(request, type);
+        const isCustom = !isAwaitingThirdApproval(request) && (await getCustomApprover(type, request.id)) !== null;
         if (req.user.role !== "admin" && callerEmpNo !== approver) {
             res.status(403).json({ success: false, message: "Only the second approver can act on this stage" });
             return null;
@@ -227,7 +243,8 @@ async function applyManagerStageDecision(req, res, request, decision, note, next
         }
         let status = "rejected";
         if (decision === "approved") {
-            const third = await getThirdApproverEmpNo(type, request.requesterEmpNo, request.managerApproverEmpNo, approver);
+            // No third approval after a custom rule's second approval.
+            const third = isCustom ? null : await getThirdApproverEmpNo(type, request.requesterEmpNo, request.managerApproverEmpNo, approver);
             status = third ? "pending_factory_mgr" : nextStatus;
         }
         await request.update({
@@ -249,7 +266,11 @@ async function applyManagerStageDecision(req, res, request, decision, note, next
     }
     let status = "rejected";
     if (decision === "approved") {
-        status = (await getSecondApproverEmpNo(request.requesterEmpNo, callerEmpNo, type)) ? "pending_factory_mgr" : nextStatus;
+        const second = await resolveSecondApprover(request.requesterEmpNo, callerEmpNo, type, request);
+        // A custom rule's approver is stored before the status changes, so
+        // the request never waits on the wrong (built-in) approver.
+        if (second.empNo && second.ruleId) await recordCustomApprover(type, request.id, second.empNo, second.ruleId);
+        status = second.empNo ? "pending_factory_mgr" : nextStatus;
     }
     await request.update({
         managerApproverEmpNo: callerEmpNo,
@@ -631,10 +652,10 @@ router.put("/leave-requests/:id/manager-decision", authenticateToken, async (req
     try {
         const request = await HrLeaveRequest.findByPk(req.params.id);
         if (!request) return res.status(404).json({ success: false, message: "Request not found" });
-        const stage = await applyManagerStageDecision(req, res, request, decision, note, "pending_hr");
+        const stage = await applyManagerStageDecision(req, res, request, decision, note, "pending_hr", "leave");
         if (!stage) return;
         if (request.status === "pending_factory_mgr") {
-            notifyAwaitingFactoryManager(request, { title: "Leave request update", noun: "leave request" });
+            notifyAwaitingFactoryManager(request, { title: "Leave request update", noun: "leave request", type: "leave" });
             return res.json({ success: true });
         }
         const by = stage === "factory_mgr" ? "The second approver" : "Your manager";
@@ -728,10 +749,10 @@ router.put("/attendance-corrections/:id/manager-decision", authenticateToken, as
     try {
         const request = await HrAttendanceCorrectionRequest.findByPk(req.params.id);
         if (!request) return res.status(404).json({ success: false, message: "Request not found" });
-        const stage = await applyManagerStageDecision(req, res, request, decision, note, "pending_hr");
+        const stage = await applyManagerStageDecision(req, res, request, decision, note, "pending_hr", "attendance");
         if (!stage) return;
         if (request.status === "pending_factory_mgr") {
-            notifyAwaitingFactoryManager(request, { title: "Attendance correction update", noun: "attendance correction" });
+            notifyAwaitingFactoryManager(request, { title: "Attendance correction update", noun: "attendance correction", type: "attendance" });
             return res.json({ success: true });
         }
         const by = stage === "factory_mgr" ? "The second approver" : "Your manager";
@@ -874,7 +895,7 @@ router.put("/transport-requests/:id/manager-decision", authenticateToken, async 
         const stage = await applyManagerStageDecision(req, res, request, decision, note, "pending_hr_audit", "transport");
         if (!stage) return;
         if (request.status === "pending_factory_mgr") {
-            notifyAwaitingFactoryManager(request, { title: "Transportation request update", noun: "transportation request" });
+            notifyAwaitingFactoryManager(request, { title: "Transportation request update", noun: "transportation request", type: "transport" });
             return res.json({ success: true });
         }
         const by = stage === "third" ? "The final approver" : stage === "factory_mgr" ? "The second approver" : "Your manager";
@@ -1064,10 +1085,10 @@ router.put("/overtime-requests/:id/manager-decision", authenticateToken, async (
     try {
         const request = await HrOvertimeRequest.findByPk(req.params.id);
         if (!request) return res.status(404).json({ success: false, message: "Request not found" });
-        const stage = await applyManagerStageDecision(req, res, request, decision, note, "pending_gm");
+        const stage = await applyManagerStageDecision(req, res, request, decision, note, "pending_gm", "overtime");
         if (!stage) return;
         if (request.status === "pending_factory_mgr") {
-            notifyAwaitingFactoryManager(request, { title: "Overtime request update", noun: "overtime request" });
+            notifyAwaitingFactoryManager(request, { title: "Overtime request update", noun: "overtime request", type: "overtime" });
             return res.json({ success: true });
         }
         const by = stage === "factory_mgr" ? "The second approver" : "Your manager";
@@ -1300,10 +1321,10 @@ router.put("/visit-reports/:id/manager-decision", authenticateToken, async (req,
     try {
         const request = await HrVisitReport.findByPk(req.params.id);
         if (!request) return res.status(404).json({ success: false, message: "Request not found" });
-        const stage = await applyManagerStageDecision(req, res, request, decision, note, "pending_hr");
+        const stage = await applyManagerStageDecision(req, res, request, decision, note, "pending_hr", "visit");
         if (!stage) return;
         if (request.status === "pending_factory_mgr") {
-            notifyAwaitingFactoryManager(request, { title: "Daily visits report update", noun: "daily visits report" });
+            notifyAwaitingFactoryManager(request, { title: "Daily visits report update", noun: "daily visits report", type: "visit" });
             return res.json({ success: true });
         }
         const by = stage === "factory_mgr" ? "The second approver" : "Your manager";
@@ -1806,22 +1827,22 @@ router.get("/manager-approvals", authenticateToken, async (req, res) => {
 
         // pending_factory_mgr isn't Supervisor_No-scoped either -- each second
         // approver sees what waits on them (see secondStageWhereForCaller).
-        const fmWhere = { ...(await secondStageWhereForCaller(req, { pending: true })), status: "pending_factory_mgr" };
+        const fmW = isFactoryMgr ? Object.fromEntries(await Promise.all(["leave", "attendance", "transport", "overtime", "visit"].map(async (t) => [t, { ...(await secondStageWhereForCaller(req, { pending: true, type: t })), status: "pending_factory_mgr" }]))) : {};
         const [leaveMgr, attendanceMgr, transportMgr, overtimeMgr, leaveFm, attendanceFm, transportFm, overtimeFm, overtimeGm, visitsMgr, visitsFm] = await Promise.all([
             skipManagerStage ? [] : HrLeaveRequest.findAll({ where, order: [["createdAt", "ASC"]] }),
             skipManagerStage ? [] : HrAttendanceCorrectionRequest.findAll({ where, order: [["createdAt", "ASC"]], include: [{ model: HrAttendanceCorrectionRow, as: "rows" }] }),
             skipManagerStage ? [] : HrTransportRequest.findAll({ where, order: [["createdAt", "ASC"]], include: [{ model: HrTransportAccompanier, as: "accompaniers" }] }),
             skipManagerStage ? [] : HrOvertimeRequest.findAll({ where, order: [["createdAt", "ASC"]] }),
-            isFactoryMgr ? HrLeaveRequest.findAll({ where: fmWhere, order: [["createdAt", "ASC"]] }) : [],
-            isFactoryMgr ? HrAttendanceCorrectionRequest.findAll({ where: fmWhere, order: [["createdAt", "ASC"]], include: [{ model: HrAttendanceCorrectionRow, as: "rows" }] }) : [],
-            isFactoryMgr ? HrTransportRequest.findAll({ where: fmWhere, order: [["createdAt", "ASC"]], include: [{ model: HrTransportAccompanier, as: "accompaniers" }] }) : [],
-            isFactoryMgr ? HrOvertimeRequest.findAll({ where: fmWhere, order: [["createdAt", "ASC"]] }) : [],
+            isFactoryMgr ? HrLeaveRequest.findAll({ where: fmW.leave, order: [["createdAt", "ASC"]] }) : [],
+            isFactoryMgr ? HrAttendanceCorrectionRequest.findAll({ where: fmW.attendance, order: [["createdAt", "ASC"]], include: [{ model: HrAttendanceCorrectionRow, as: "rows" }] }) : [],
+            isFactoryMgr ? HrTransportRequest.findAll({ where: fmW.transport, order: [["createdAt", "ASC"]], include: [{ model: HrTransportAccompanier, as: "accompaniers" }] }) : [],
+            isFactoryMgr ? HrOvertimeRequest.findAll({ where: fmW.overtime, order: [["createdAt", "ASC"]] }) : [],
             // The GM stage isn't Supervisor_No-scoped like the rest of this
             // endpoint -- see isAuthorizedGmDecision -- so it's a flat,
             // unfiltered query gated purely on whether the caller IS the GM.
             isGm ? HrOvertimeRequest.findAll({ where: { status: "pending_gm" }, order: [["createdAt", "ASC"]] }) : [],
             skipManagerStage ? [] : HrVisitReport.findAll({ where, order: [["createdAt", "ASC"]], include: [VISIT_ROWS_INCLUDE] }),
-            isFactoryMgr ? HrVisitReport.findAll({ where: fmWhere, order: [["createdAt", "ASC"]], include: [VISIT_ROWS_INCLUDE] }) : [],
+            isFactoryMgr ? HrVisitReport.findAll({ where: fmW.visit, order: [["createdAt", "ASC"]], include: [VISIT_ROWS_INCLUDE] }) : [],
         ]);
         const leave = [...leaveMgr, ...leaveFm];
         const visits = [...visitsMgr, ...visitsFm];
@@ -1894,7 +1915,7 @@ router.get("/manager-approvals-history", authenticateToken, async (req, res) => 
             ? { managerDecidedAt: { [Op.ne]: null }, requesterEmpNo: supervisedEmpNos }
             : { managerDecidedAt: { [Op.ne]: null } };
 
-        const fmWhere = { ...(await secondStageWhereForCaller(req)), factoryMgrDecidedAt: { [Op.ne]: null } };
+        const fmW = isFactoryMgr ? Object.fromEntries(await Promise.all(["leave", "attendance", "transport", "overtime", "visit"].map(async (t) => [t, { ...(await secondStageWhereForCaller(req, { type: t })), factoryMgrDecidedAt: { [Op.ne]: null } }]))) : {};
         const fmOrder = [["factoryMgrDecidedAt", "DESC"]];
         // Visit reports only when the client asks (?include=visit) --
         // this is one mixed list, and an app version that doesn't know the
@@ -1917,12 +1938,12 @@ router.get("/manager-approvals-history", authenticateToken, async (req, res) => 
             isGm ? HrOvertimeRequest.findAll({ where: { gmDecidedAt: { [Op.ne]: null } }, order: [["gmDecidedAt", "DESC"]] }) : [],
             // Every request this second approver has decided at their own
             // stage -- not Supervisor_No-scoped, same as the GM bucket.
-            isFactoryMgr ? HrLeaveRequest.findAll({ where: fmWhere, order: fmOrder }) : [],
-            isFactoryMgr ? HrAttendanceCorrectionRequest.findAll({ where: fmWhere, order: fmOrder, include: [{ model: HrAttendanceCorrectionRow, as: "rows" }] }) : [],
-            isFactoryMgr ? HrTransportRequest.findAll({ where: fmWhere, order: fmOrder, include: [{ model: HrTransportAccompanier, as: "accompaniers" }] }) : [],
-            isFactoryMgr ? HrOvertimeRequest.findAll({ where: fmWhere, order: fmOrder }) : [],
+            isFactoryMgr ? HrLeaveRequest.findAll({ where: fmW.leave, order: fmOrder }) : [],
+            isFactoryMgr ? HrAttendanceCorrectionRequest.findAll({ where: fmW.attendance, order: fmOrder, include: [{ model: HrAttendanceCorrectionRow, as: "rows" }] }) : [],
+            isFactoryMgr ? HrTransportRequest.findAll({ where: fmW.transport, order: fmOrder, include: [{ model: HrTransportAccompanier, as: "accompaniers" }] }) : [],
+            isFactoryMgr ? HrOvertimeRequest.findAll({ where: fmW.overtime, order: fmOrder }) : [],
             withVisits && !skipManagerStage ? HrVisitReport.findAll({ where, order: [["managerDecidedAt", "DESC"]], include: [VISIT_ROWS_INCLUDE] }) : [],
-            withVisits && isFactoryMgr ? HrVisitReport.findAll({ where: fmWhere, order: fmOrder, include: [VISIT_ROWS_INCLUDE] }) : [],
+            withVisits && isFactoryMgr ? HrVisitReport.findAll({ where: fmW.visit, order: fmOrder, include: [VISIT_ROWS_INCLUDE] }) : [],
             isThirdApprover ? HrTransportRequest.findAll({ where: thirdWhere, order: [["thirdDecidedAt", "DESC"]], include: [{ model: HrTransportAccompanier, as: "accompaniers" }] }) : [],
         ]);
 

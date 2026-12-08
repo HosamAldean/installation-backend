@@ -9,6 +9,7 @@ import { User } from "../models/User.js";
 import { PermissionGrant } from "../models/PermissionGrant.js";
 import { PERMISSIONS } from "../constants/permissions.js";
 import { getCurrentGmEmpNos } from "./supervisorLookup.js";
+import { countLeaveDays, isSaturdayOff } from "./leaveDays.js";
 
 const SQL_DB = process.env.MSSQL1_DB;
 
@@ -179,11 +180,24 @@ export async function getThirdApproverEmpNo(type, requesterEmpNo, managerApprove
         : null;
 }
 
-export async function getSecondApproverEmpNo(requesterEmpNo, managerApproverEmpNo, type = null) {
+// Who gives the second approval: { empNo, ruleId } -- empNo null = no
+// second stage; ruleId set when a custom rule (HrApprovalCustomRules, see
+// the end of this file) chose the approver, so the caller records it in
+// HrRequestApprovers. request = the request row (leave kind/days), optional.
+export async function resolveSecondApprover(requesterEmpNo, managerApproverEmpNo, type = null, request = null) {
     const requester = parseInt(requesterEmpNo);
     const managerApprover = parseInt(managerApproverEmpNo);
-    if (!requester) return null;
+    if (!requester) return { empNo: null, ruleId: null };
+    const custom = await customSecondApprover(type, requester, managerApprover, request);
+    if (custom) return custom;
+    return { empNo: await builtInSecondApprover(requester, managerApprover, type), ruleId: null };
+}
 
+export async function getSecondApproverEmpNo(requesterEmpNo, managerApproverEmpNo, type = null, request = null) {
+    return (await resolveSecondApprover(requesterEmpNo, managerApproverEmpNo, type, request)).empNo;
+}
+
+async function builtInSecondApprover(requester, managerApprover, type) {
     if (managerApprover && (await getSecondApprovalSourceEmpNos()).includes(managerApprover)) {
         // Known gap: if 554 is skipped here for an Ittihad transport request
         // (554 is the requester / has no account), 100254's approval is
@@ -224,6 +238,11 @@ export function isAwaitingThirdApproval(request) {
 }
 
 export function isSecondApproverEmpNo(empNo) {
+    const n = parseInt(empNo);
+    return isBuiltInSecondApproverEmpNo(n) || CUSTOM_APPROVER_EMP_NOS.has(n);
+}
+
+export function isBuiltInSecondApproverEmpNo(empNo) {
     const n = parseInt(empNo);
     return n === FACTORY_MANAGER_EMP_NO || n === INSTALLATION_SECOND_APPROVER_EMP_NO || n === ITTIHAD_TRANSPORT_APPROVER_EMP_NO;
 }
@@ -382,6 +401,7 @@ export async function refreshApprovalRules() {
         const exceptions = Object.fromEntries(APPROVAL_EXCEPTION_TYPES.map((t) => [t, []]));
         for (const r of exceptionRows) exceptions[r.exceptionType]?.push(Number(r.empNo));
         applyApprovalRules({ settings, exceptions });
+        await refreshCustomRules();
         rulesLoadedOnce = true;
         return true;
     } catch (err) {
@@ -389,6 +409,153 @@ export async function refreshApprovalRules() {
         rulesLoadedOnce = true;
         return false;
     }
+}
+
+// ============================================================
+// Custom approval rules (2026-12-08, option A on the Approval Rules page).
+// Each active rule (HrApprovalCustomRules, lowest sortOrder first) has
+// conditions -- request types, requester company / work place / employee
+// numbers, the work place of whoever gave the first approval, and for
+// leave the kind and minimum days; an empty condition matches all. The
+// first matching rule decides the second approval INSTEAD of the built-in
+// rules above: a fixed employee, the first approver's own manager
+// (PayEmp.Supervisor_No), or none (manager -> next stage). It reuses the
+// pending_factory_mgr status, so the mobile app needs no change; the
+// chosen approver is stored in HrRequestApprovers. A chosen approver who
+// is the requester, already approved as the manager, or has no active
+// account is skipped (no second stage), same as the built-in rules. No
+// third approval follows a custom second approval.
+// ============================================================
+export const CUSTOM_RULE_REQUEST_TYPES = ["leave", "attendance", "transport", "overtime", "visit"];
+export const CUSTOM_RULE_APPROVER_TYPES = ["employee", "managers_manager", "none"];
+let CUSTOM_RULES = [];
+let CUSTOM_APPROVER_EMP_NOS = new Set();
+
+const numList = (v) => String(v || "").split(",").map((x) => parseInt(x)).filter((n) => Number.isInteger(n) && n > 0);
+const strList = (v) => String(v || "").split(",").map((x) => x.trim()).filter(Boolean);
+
+export function parseCustomRule(r) {
+    return {
+        id: Number(r.id),
+        name: r.name,
+        active: !!Number(r.active),
+        sortOrder: Number(r.sortOrder) || 0,
+        requestTypes: strList(r.requestTypes).filter((t) => CUSTOM_RULE_REQUEST_TYPES.includes(t)),
+        compNos: numList(r.compNos),
+        workPlaces: numList(r.workPlaces),
+        empNos: numList(r.empNos),
+        approvedByWorkPlaces: numList(r.approvedByWorkPlaces),
+        leaveKind: r.leaveKind === "leave" || r.leaveKind === "departure" ? r.leaveKind : null,
+        minLeaveDays: r.minLeaveDays ? Number(r.minLeaveDays) : null,
+        approverType: r.approverType,
+        approverEmpNo: r.approverEmpNo ? Number(r.approverEmpNo) : null,
+        note: r.note || null,
+    };
+}
+
+async function refreshCustomRules() {
+    try {
+        const [rules] = await sequelizeUtf8.query("SELECT * FROM HrApprovalCustomRules WHERE active = 1 ORDER BY sortOrder, id");
+        const [assigned] = await sequelizeUtf8.query("SELECT DISTINCT approverEmpNo FROM HrRequestApprovers");
+        CUSTOM_RULES = rules.map(parseCustomRule).filter((r) => CUSTOM_RULE_APPROVER_TYPES.includes(r.approverType));
+        CUSTOM_APPROVER_EMP_NOS = new Set([
+            ...CUSTOM_RULES.filter((r) => r.approverType === "employee" && r.approverEmpNo).map((r) => r.approverEmpNo),
+            ...assigned.map((a) => Number(a.approverEmpNo)),
+        ]);
+    } catch {
+        // Tables not created yet -- no custom rules.
+    }
+}
+
+async function erpEmpInfo(empNos) {
+    const nums = [...new Set(empNos.filter((n) => Number.isInteger(n) && n > 0))];
+    if (!nums.length) return new Map();
+    const r = await withSqlRetry("erp", (pool) => pool.request().query(
+        `SELECT Emp_num, Comp_num, Work_place, Supervisor_No FROM [DB].[dbo].[PayEmp] WHERE Emp_num IN (${nums.join(",")})`));
+    return new Map(r.recordset.map((x) => [Number(x.Emp_num), {
+        compNo: Number(x.Comp_num),
+        workPlace: Number(x.Work_place),
+        supervisor: parseInt(x.Supervisor_No) || null,
+    }]));
+}
+
+function ruleMatches(rule, { type, requester, req, mgr, request, days }) {
+    if (rule.requestTypes.length && !rule.requestTypes.includes(type)) return false;
+    if (rule.empNos.length && !rule.empNos.includes(requester)) return false;
+    if (rule.compNos.length && !rule.compNos.includes(req?.compNo)) return false;
+    if (rule.workPlaces.length && !rule.workPlaces.includes(req?.workPlace)) return false;
+    if (rule.approvedByWorkPlaces.length && !rule.approvedByWorkPlaces.includes(mgr?.workPlace)) return false;
+    if (rule.leaveKind && (type !== "leave" || request?.kind !== rule.leaveKind)) return false;
+    if (rule.minLeaveDays && (type !== "leave" || days === null || days < rule.minLeaveDays)) return false;
+    return true;
+}
+
+// First matching custom rule -> { empNo, ruleId, rule }, or null when no
+// rule matches (the built-in rules decide). rules can be passed to test
+// a rule that isn't saved yet (preview).
+export async function matchCustomRule(type, requester, managerApprover, request = null, rules = CUSTOM_RULES) {
+    if (!rules.length || !type) return null;
+    const info = await erpEmpInfo([requester, managerApprover]);
+    const req = info.get(requester);
+    const mgr = info.get(managerApprover);
+    const needsDays = type === "leave" && request?.kind === "leave" && rules.some((r) => r.minLeaveDays);
+    const days = needsDays ? countLeaveDays(request.fromDate, request.toDate, await isSaturdayOff(requester)) : null;
+    const rule = rules.find((r) => ruleMatches(r, { type, requester, req, mgr, request, days }));
+    if (!rule) return null;
+    let approver = null;
+    if (rule.approverType === "employee") approver = rule.approverEmpNo;
+    else if (rule.approverType === "managers_manager") approver = mgr?.supervisor || null;
+    if (approver && (approver === requester || approver === managerApprover || !(await hasActiveAccount(approver)))) approver = null;
+    return { empNo: approver, ruleId: rule.id, rule };
+}
+
+async function customSecondApprover(type, requester, managerApprover, request) {
+    try {
+        const m = await matchCustomRule(type, requester, managerApprover, request);
+        return m ? { empNo: m.empNo, ruleId: m.empNo ? m.ruleId : null } : null;
+    } catch (err) {
+        console.error("❌ Custom approval rule check failed, using built-in rules:", err.message);
+        return null;
+    }
+}
+
+// Store the custom approver a request now waits on (pending_factory_mgr).
+export async function recordCustomApprover(type, requestId, approverEmpNo, ruleId) {
+    await sequelizeUtf8.query(
+        "INSERT INTO HrRequestApprovers (requestType, requestId, approverEmpNo, ruleId, createdAt) VALUES (?, ?, ?, ?, NOW()) ON DUPLICATE KEY UPDATE approverEmpNo = VALUES(approverEmpNo), ruleId = VALUES(ruleId), createdAt = NOW()",
+        { replacements: [type, requestId, approverEmpNo, ruleId] },
+    );
+    CUSTOM_APPROVER_EMP_NOS.add(Number(approverEmpNo));
+}
+
+// Custom approver of one request, or null (built-in approver applies).
+export async function getCustomApprover(type, requestId) {
+    if (!type || !requestId) return null;
+    try {
+        const [rows] = await sequelizeUtf8.query("SELECT approverEmpNo FROM HrRequestApprovers WHERE requestType = ? AND requestId = ?", { replacements: [type, requestId] });
+        return rows.length ? Number(rows[0].approverEmpNo) : null;
+    } catch {
+        return null;
+    }
+}
+
+// All custom assignments of one request type: [{ requestId, approverEmpNo }].
+export async function getCustomAssignments(type) {
+    try {
+        const [rows] = await sequelizeUtf8.query("SELECT requestId, approverEmpNo FROM HrRequestApprovers WHERE requestType = ?", { replacements: [type] });
+        return rows.map((r) => ({ requestId: Number(r.requestId), approverEmpNo: Number(r.approverEmpNo) }));
+    } catch {
+        return [];
+    }
+}
+
+// Who a pending_factory_mgr request waits on, custom rule included.
+export async function awaitedSecondApprover(request, type) {
+    if (!isAwaitingThirdApproval(request)) {
+        const custom = await getCustomApprover(type, request.id);
+        if (custom) return custom;
+    }
+    return secondStageApproverFor(request, await getSecondApprovalSourceEmpNos());
 }
 
 refreshApprovalRules();
