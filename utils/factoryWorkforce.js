@@ -37,6 +37,11 @@ export async function getFactoryStaff() {
         // read like Petra departments of the same name.
         dept: `${Number(x.compNo) === 2 ? "MIX - " : ""}${x.dept?.trim() || x.workPlace}`,
     }));
+    // Two work places can share a name (6001 and 6120 are both
+    // "إنتاج الألمنيوم") -- add the work place number to tell them apart.
+    const placesByName = new Map();
+    for (const r of rows) (placesByName.get(r.dept) ?? placesByName.set(r.dept, new Set()).get(r.dept)).add(r.workPlace);
+    for (const r of rows) if (placesByName.get(r.dept).size > 1) r.dept = `${r.dept} (${r.workPlace})`;
     staffCache = { at: Date.now(), rows };
     return rows;
 }
