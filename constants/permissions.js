@@ -186,6 +186,10 @@ export const PERMISSIONS = Object.freeze({
     // plus ERP attendance history, and the daily morning summary push
     // (services/productionWorkforceDigest.js) goes to roles holding it.
     PRODUCTION_WORKFORCE: 'production.workforce',
+    // Split 2026-12-08: ERP attendance history (absence/late/overtime per
+    // department and employee) on its own key; PRODUCTION_WORKFORCE above
+    // now covers only the availability tab (and the daily digest).
+    PRODUCTION_ATTENDANCE: 'production.attendance',
 
     // Lookups (routes/lookups.js) -- VIEW only. Editing reference data
     // stays hardcoded admin-only (authorizeRoles('admin')), not migrated
@@ -462,6 +466,7 @@ export const PERMISSION_GROUPS = [
         roles: ['production_planning_manager', 'production', 'gm', 'hr_factory', 'hr_manager'],
         items: [
             { key: PERMISSIONS.PRODUCTION_WORKFORCE, labelKey: 'productionWorkforce' },
+            { key: PERMISSIONS.PRODUCTION_ATTENDANCE, labelKey: 'productionAttendance' },
         ],
     },
     {

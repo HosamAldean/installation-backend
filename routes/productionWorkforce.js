@@ -1,6 +1,7 @@
 // backend/routes/productionWorkforce.js
 // Read-only factory workforce availability for production planning
-// (PERMISSIONS.PRODUCTION_WORKFORCE). See utils/factoryWorkforce.js.
+// (/availability: PERMISSIONS.PRODUCTION_WORKFORCE, /attendance:
+// PERMISSIONS.PRODUCTION_ATTENDANCE). See utils/factoryWorkforce.js.
 import express from "express";
 import { authenticateToken } from "../middleware/auth.js";
 import { requirePermission } from "../middleware/permissions.js";
@@ -9,6 +10,7 @@ import { buildAvailability, buildAttendance, todayAmman, addDays } from "../util
 
 const router = express.Router();
 const guard = [authenticateToken, requirePermission(PERMISSIONS.PRODUCTION_WORKFORCE)];
+const attendanceGuard = [authenticateToken, requirePermission(PERMISSIONS.PRODUCTION_ATTENDANCE)];
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
 function daysBetween(a, b) {
@@ -37,7 +39,7 @@ router.get("/availability", ...guard, async (req, res) => {
 });
 
 // GET /attendance?from=&to= -- ERP history, default last 30 days, max 93.
-router.get("/attendance", ...guard, async (req, res) => {
+router.get("/attendance", ...attendanceGuard, async (req, res) => {
     try {
         const today = todayAmman();
         const range = parseRange(req.query, { defFrom: addDays(today, -30), defTo: addDays(today, -1), maxDays: 92 });
