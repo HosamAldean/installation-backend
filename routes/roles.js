@@ -26,7 +26,7 @@ router.get("/", authenticateToken, async (req, res) => {
     try {
         const rows = await getAppRoles({ fresh: req.user.role === "admin" });
         if (req.user.role !== "admin") {
-            return res.json({ success: true, roles: rows.filter((r) => r.active).map(({ roleKey, labelEn, labelAr, builtIn }) => ({ roleKey, labelEn, labelAr, builtIn })) });
+            return res.json({ success: true, roles: rows.filter((r) => r.active).map(({ roleKey, labelEn, labelAr, builtIn, adminOnly }) => ({ roleKey, labelEn, labelAr, builtIn, adminOnly })) });
         }
         const [users] = await sequelize2.query("SELECT role, SUM(active = 1) AS activeUsers, COUNT(*) AS allUsers FROM InsUser GROUP BY role");
         const [grants] = await sequelize2.query("SELECT role, COUNT(*) AS n FROM PermissionGrants GROUP BY role");
