@@ -55,6 +55,6 @@ export const UPDATE_PAGE_URL = "https://app.petralu.net/update";
 // <strong>What's new:</strong> paragraph. Update both strings together
 // with the version bump above every time a new release goes live.
 export const WHATS_NEW_EN =
-    "Check in and out of work from the app at your work location.";
+    "Check in and out of work from the app at your work location. For now this is only for the Installation department and the Muqabalain store.";
 export const WHATS_NEW_AR =
-    "تسجيل الدخول والخروج من الدوام عبر التطبيق من موقع عملك.";
+    "تسجيل الدخول والخروج من الدوام عبر التطبيق من موقع عملك. متاحة حالياً لقسم التركيب ومستودع المقابلين فقط.";
