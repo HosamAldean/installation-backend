@@ -107,8 +107,16 @@ export async function getDailyPrograms(compNo) {
 
 // Raw punch row, delete-by-key then insert (Ta_ImportClock's own dedup
 // pattern) so re-posting a day never leaves duplicates.
+// Only our own ('Mobile') row is replaced; if a clock or HR row already has
+// this exact minute, it is kept and nothing is inserted (the punch is there
+// either way, and undo then leaves it alone).
 export async function writeReadDataPunch(pool, { compNo, empNo, workDate, time, keyF, shiftNo }) {
-    await deleteReadDataPunch(pool, { compNo, empNo, workDate, time });
+    await deleteReadDataPunch(pool, { compNo, empNo, workDate, time, onlyMobile: true });
+    const other = await pool.request()
+        .input("compNo", compNo).input("empNo", empNo)
+        .input("workDate", workDate).input("time", time)
+        .query(`SELECT 1 FROM [DB].[dbo].[TA_ReadData] WHERE CompNo=@compNo AND EmpNo=@empNo AND Day_Date=@workDate AND Day_Time=@time`);
+    if (other.recordset.length) return;
     await pool.request()
         .input("compNo", compNo).input("empNo", empNo)
         .input("workDate", workDate).input("time", time)
@@ -123,12 +131,15 @@ export async function writeReadDataPunch(pool, { compNo, empNo, workDate, time, 
         `);
 }
 
-export async function deleteReadDataPunch(pool, { compNo, empNo, workDate, time }) {
+// onlyMobile: delete only rows mobile check-in wrote -- undo must never take
+// away a clock punch that happens to share the same minute.
+export async function deleteReadDataPunch(pool, { compNo, empNo, workDate, time, onlyMobile = false }) {
     if (!time) return;
     await pool.request()
         .input("compNo", compNo).input("empNo", empNo)
         .input("workDate", workDate).input("time", time)
-        .query(`DELETE FROM [DB].[dbo].[TA_ReadData] WHERE CompNo=@compNo AND EmpNo=@empNo AND Day_Date=@workDate AND Day_Time=@time`);
+        .input("userId", MOBILE_READDATA_USER)
+        .query(`DELETE FROM [DB].[dbo].[TA_ReadData] WHERE CompNo=@compNo AND EmpNo=@empNo AND Day_Date=@workDate AND Day_Time=@time${onlyMobile ? " AND UserID=@userId" : ""}`);
 }
 
 const SUMMARY_FIELDS = ["Emp_IN", "Emp_Out", "Emp_INDT", "Emp_OutDT", "VacType", "Vacation", "Absence", "DayOff", "Reject"];
@@ -193,7 +204,7 @@ export async function undoDayInErp({ compNo, empNo, workDate, postedAsNewRow, po
                 .query(`UPDATE [DB].[dbo].[TA_EmpTimeSheet] SET ${fields.map((f) => `${f}=NULL`).join(", ")}
                         WHERE CompNo=@compNo AND SDate=@sDate AND EmpNo=@empNo`);
         }
-        await deleteReadDataPunch(pool, { compNo, empNo, workDate, time: inTime });
-        await deleteReadDataPunch(pool, { compNo, empNo, workDate, time: outTime });
+        await deleteReadDataPunch(pool, { compNo, empNo, workDate, time: inTime, onlyMobile: true });
+        await deleteReadDataPunch(pool, { compNo, empNo, workDate, time: outTime, onlyMobile: true });
     });
 }
