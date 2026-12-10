@@ -6,8 +6,8 @@
 // find out a newer build exists. LATEST_VERSION_CODE must match the
 // versionCode actually baked into that APK (mobile/app.config.js's
 // android.versionCode).
-export const LATEST_VERSION_CODE = 11;
-export const LATEST_VERSION_NAME = "1.0.10";
+export const LATEST_VERSION_CODE = 12;
+export const LATEST_VERSION_NAME = "1.0.11";
 
 // Devices below this versionCode get a mandatory (non-dismissible) update
 // screen (HomeScreen) and, for any build new enough to report its version
@@ -18,7 +18,8 @@ export const LATEST_VERSION_NAME = "1.0.10";
 // LATEST_VERSION_CODE if a softer rollout (dismissible prompt only) is
 // ever wanted again for a specific release.
 // 1.0.10 published as a FORCED update 2026-12-01 (moves every phone to app.petralu.net before the 3 Dec server move).
-export const MIN_SUPPORTED_VERSION_CODE = 11;
+// 1.0.11 published as a FORCED update 2026-12-10 (mobile check-in by location).
+export const MIN_SUPPORTED_VERSION_CODE = 12;
 
 // Full devtunnel URL, not a relative path -- an OLD installed app may have
 // its own API_BASE_URL baked in as the LAN address (see mobile/src/
@@ -37,8 +38,8 @@ export const MIN_SUPPORTED_VERSION_CODE = 11;
 // the new file from the old one. Keep this per-version naming for every
 // future release: rename the built APK to
 // `petra-mobile-v${LATEST_VERSION_NAME}.apk` before `gh release upload`.
-// Served by this backend (public/downloads) on the new domain; the same APK is also on GitHub release v1.0.10.
-export const DOWNLOAD_URL = "https://app.petralu.net/downloads/petra-mobile-v1.0.10.apk";
+// Served by this backend (public/downloads) on the new domain; 1.0.10 was also on GitHub release v1.0.10.
+export const DOWNLOAD_URL = "https://app.petralu.net/downloads/petra-mobile-v1.0.11.apk";
 
 // What actually gets handed to a person (push notification body, the
 // login-rejection response, the in-app update modal/toast) instead of
@@ -54,6 +55,6 @@ export const UPDATE_PAGE_URL = "https://app.petralu.net/update";
 // <strong>What's new:</strong> paragraph. Update both strings together
 // with the version bump above every time a new release goes live.
 export const WHATS_NEW_EN =
-    "Apply for the mid-month salary advance, and a new chat system with Personnel Affairs (HR).";
+    "Check in and out of work from the app at your work location (for employees HR has turned it on for).";
 export const WHATS_NEW_AR =
-    "التقديم لسلفة منتصف الشهر، وإضافة نظام محادثات مع شؤون الموظفين.";
+    "تسجيل الدخول والخروج من الدوام عبر التطبيق من موقع عملك (للموظفين الذين فعّلت لهم الموارد البشرية الخدمة).";
