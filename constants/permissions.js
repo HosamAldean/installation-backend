@@ -155,6 +155,11 @@ export const PERMISSIONS = Object.freeze({
     // Daily visits report tab (HR form 10-35).
     HR_REPORTS_VISITS: 'hr.reports_visits',
     HR_ITTIHAD_ATTENDANCE: 'hr.ittihad_attendance',
+    // Mobile check-in by location (routes/mobileAttendance.js). The first
+    // key = locations, employees, punches and the daily sheet (incl. edits);
+    // CONFIRM = post sheet rows into the ERP timesheet and undo a post.
+    HR_MOBILE_ATTENDANCE: 'hr.mobile_attendance',
+    HR_MOBILE_ATTENDANCE_CONFIRM: 'hr.mobile_attendance_confirm',
     // Toggling the employee Payslip report's global on/off switch (see
     // models/PayslipVisibility.js) -- separate from HR_REQUESTS_QUEUE/
     // HR_REPORTS_* since this controls a company-wide feature switch, not
@@ -419,6 +424,8 @@ export const PERMISSION_GROUPS = [
             { key: PERMISSIONS.HR_REPORTS_OVERTIME, labelKey: 'hrReportsOvertime' },
             { key: PERMISSIONS.HR_REPORTS_VISITS, labelKey: 'hrReportsVisits' },
             { key: PERMISSIONS.HR_ITTIHAD_ATTENDANCE, labelKey: 'hrIttihadAttendance' },
+            { key: PERMISSIONS.HR_MOBILE_ATTENDANCE, labelKey: 'hrMobileAttendance' },
+            { key: PERMISSIONS.HR_MOBILE_ATTENDANCE_CONFIRM, labelKey: 'hrMobileAttendanceConfirm' },
             { key: PERMISSIONS.HR_PAYSLIP_VISIBILITY_MANAGE, labelKey: 'hrPayslipVisibilityManage' },
             { key: PERMISSIONS.HR_EMPLOYEE_PROFILES, labelKey: 'hrEmployeeProfiles' },
             { key: PERMISSIONS.HR_EMPLOYEE_PROFILES_EDIT, labelKey: 'hrEmployeeProfilesEdit' },

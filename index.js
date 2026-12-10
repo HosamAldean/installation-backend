@@ -85,6 +85,7 @@ import productionWorkforceRouter from "./routes/productionWorkforce.js";
 import hrApprovalRulesRouter from "./routes/hrApprovalRules.js";
 import rolesRouter from "./routes/roles.js";
 import ittihadAttendanceRouter from "./routes/ittihadAttendance.js";
+import mobileAttendanceRouter from "./routes/mobileAttendance.js";
  // follow-up module
 
 // Models (named imports)
@@ -343,6 +344,7 @@ app.use("/api/production-workforce", productionWorkforceRouter);
 app.use("/api/hr-approval-rules", hrApprovalRulesRouter);
 app.use("/api/roles", rolesRouter);
 app.use("/api/ittihad-attendance", ittihadAttendanceRouter);
+app.use("/api/mobile-attendance", mobileAttendanceRouter);
 
 app.use("/api", apiRouter);
 app.use('/instOrders', instOrdersRouter);

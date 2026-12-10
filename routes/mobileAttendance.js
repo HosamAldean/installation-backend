@@ -1,0 +1,735 @@
+// backend/routes/mobileAttendance.js
+// Mobile check-in / check-out by location -> daily sheet -> HR confirms
+// into the ERP timesheet. Models and the full flow: models/MobileAttendance.js.
+//
+// Employee side (any logged-in user linked to a payroll record; only works
+// for employees HR has turned on in MobAttEmployees):
+//   GET  /me      -- enabled?, allowed locations, recent punches + sheet days
+//   POST /punch   -- multipart: selfie (image) + type, lat, lng, accuracy,
+//                    mocked, deviceInfo. Server time, server-side location
+//                    check; every attempt is stored (accepted or rejected).
+// HR side (hr.mobile_attendance; confirm/undo also hr.mobile_attendance_confirm),
+// scoped like the HR queue for hr_factory / hr_ittihad:
+//   locations CRUD, employees CRUD, punches list + selfie, sheet list /
+//   edit / confirm / undo.
+//
+// Nothing reaches the ERP until HR confirms a sheet row (same two-table
+// write as the Ittihad clock import, see utils/erpAttendance.js).
+import express from "express";
+import multer from "multer";
+import path from "path";
+import fs from "fs";
+import { Op } from "sequelize";
+import { authenticateToken } from "../middleware/auth.js";
+import { requirePermission, blockGmWrites } from "../middleware/permissions.js";
+import { PERMISSIONS } from "../constants/permissions.js";
+import {
+    MobAttLocation, MobAttEmployee, MobAttEmployeeLocation, MobAttPunch, MobAttSheetRow,
+} from "../models/MobileAttendance.js";
+import {
+    loadErpEmployees, getErpEmployee, searchErpEmployees,
+    resolveShiftAssignments, getDailyPrograms, postDayToErp, undoDayInErp,
+} from "../utils/erpAttendance.js";
+import { isHrScopedRole, getHrQueueEmpNos } from "../utils/hrScope.js";
+import { resolveUserNames } from "../utils/userLookup.js";
+
+const router = express.Router();
+const HR = requirePermission(PERMISSIONS.HR_MOBILE_ATTENDANCE);
+const HR_CONFIRM = requirePermission(PERMISSIONS.HR_MOBILE_ATTENDANCE_CONFIRM);
+
+// ---- Rules -------------------------------------------------------------
+export const MAX_ACCURACY_M = 100;   // GPS reading must be this good or better
+const MIN_GAP_SECONDS = 120;         // no two punches closer than this (double tap)
+const MIN_RADIUS_M = 30;
+const MAX_RADIUS_M = 2000;
+
+// ---- Selfie storage (private: served only through an HR-gated route) ----
+const selfieDir = path.resolve(process.cwd(), "private-uploads/mobile-attendance");
+fs.mkdirSync(selfieDir, { recursive: true });
+const upload = multer({
+    storage: multer.diskStorage({
+        destination: (req, file, cb) => cb(null, selfieDir),
+        filename: (req, file, cb) => {
+            const ext = (path.extname(file.originalname).toLowerCase() || ".jpg").replace(/[^.a-z]/g, "");
+            cb(null, `${Date.now()}-${Math.random().toString(36).slice(2, 10)}${ext}`);
+        },
+    }),
+    fileFilter: (req, file, cb) => {
+        if (/^image\/(jpeg|png|webp)$/.test(file.mimetype)) return cb(null, true);
+        return cb(new Error("The selfie must be a JPG, PNG or WebP image"));
+    },
+    limits: { fileSize: 6 * 1024 * 1024 },
+});
+function uploadSelfie(req, res, next) {
+    upload.single("selfie")(req, res, (err) => {
+        if (err) return res.status(400).json({ success: false, message: err.code === "LIMIT_FILE_SIZE" ? "The photo is larger than 6 MB" : err.message });
+        next();
+    });
+}
+function removeUploaded(req) {
+    if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+}
+
+// ---- Helpers -----------------------------------------------------------
+function myEmpNo(req) {
+    const n = Number(req.user.assignedEmpNo);
+    return Number.isInteger(n) && n > 0 ? n : null;
+}
+function intOrNull(v) {
+    const n = Number(v);
+    return Number.isInteger(n) ? n : null;
+}
+
+// The server's "now" in Amman: { workDate: 'YYYY-MM-DD', localTime: 'HH:MM' }.
+function ammanNow(date = new Date()) {
+    const workDate = date.toLocaleDateString("en-CA", { timeZone: "Asia/Amman" });
+    const localTime = date.toLocaleTimeString("en-GB", { timeZone: "Asia/Amman", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    return { workDate, localTime };
+}
+function todayAmman() { return ammanNow().workDate; }
+
+function distanceMeters(lat1, lng1, lat2, lng2) {
+    const R = 6371000;
+    const toRad = (d) => (d * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+function locationJson(l) {
+    return {
+        id: l.id, name: l.name, kind: l.kind,
+        lat: Number(l.lat), lng: Number(l.lng), radiusM: l.radiusM,
+        notes: l.notes, isActive: l.isActive,
+    };
+}
+
+// Active locations this employee may punch at.
+async function allowedLocationsFor(empNo, setup) {
+    if (!setup?.isActive) return [];
+    const links = await MobAttEmployeeLocation.findAll({ where: { empNo }, attributes: ["locationId"] });
+    const ids = links.map((l) => l.locationId);
+    const or = [];
+    if (setup.allCompanySites) or.push({ kind: "company" });
+    if (ids.length) or.push({ id: { [Op.in]: ids } });
+    if (!or.length) return [];
+    return MobAttLocation.findAll({ where: { isActive: true, [Op.or]: or }, order: [["name", "ASC"]] });
+}
+
+// Rebuilds a day's sheet row from that day's accepted punches (first IN,
+// last OUT after it). A row HR edited keeps HR's times; a posted row is
+// never touched (the punch is flagged afterPosting instead).
+async function refreshSheetRow(empNo, compNo, workDate) {
+    const punches = await MobAttPunch.findAll({
+        where: { empNo, workDate, status: "accepted" },
+        order: [["punchedAt", "ASC"]],
+    });
+    let row = await MobAttSheetRow.findOne({ where: { empNo, workDate } });
+    if (row?.postedAt || row?.isEdited) return row;
+    const firstIn = punches.find((p) => p.punchType === "IN");
+    const outs = punches.filter((p) => p.punchType === "OUT" && (!firstIn || p.localTime >= firstIn.localTime));
+    const lastOut = outs[outs.length - 1];
+    const values = {
+        compNo: compNo ?? row?.compNo ?? null,
+        inTime: firstIn?.localTime ?? null,
+        outTime: lastOut?.localTime ?? null,
+        inLocationId: firstIn?.locationId ?? null,
+        outLocationId: lastOut?.locationId ?? null,
+    };
+    if (row) await row.update(values);
+    else row = await MobAttSheetRow.create({ empNo, workDate, ...values });
+    return row;
+}
+
+async function hrScopeSet(req) {
+    if (!isHrScopedRole(req.user.role)) return null; // unscoped (hr_manager, admin, ...)
+    return new Set((await getHrQueueEmpNos(req.user.role)).map(Number));
+}
+async function assertInScope(req, res, empNo) {
+    const scope = await hrScopeSet(req);
+    if (scope && !scope.has(Number(empNo))) {
+        res.status(403).json({ success: false, message: "This employee is outside your HR scope" });
+        return false;
+    }
+    return true;
+}
+
+function employeeJson(e) {
+    if (!e) return null;
+    return { empNo: e.empNo, compNo: e.compNo, nameAr: e.nameAr, nameEn: e.nameEn, department: e.department, job: e.job, active: e.active };
+}
+
+// =========================================================================
+// EMPLOYEE SIDE
+// =========================================================================
+
+// GET /me -- what the mobile check-in screen needs.
+router.get("/me", authenticateToken, async (req, res) => {
+    const empNo = myEmpNo(req);
+    if (!empNo) return res.json({ success: true, enabled: false, reason: "no_payroll_link" });
+    try {
+        const setup = await MobAttEmployee.findOne({ where: { empNo } });
+        const locations = await allowedLocationsFor(empNo, setup);
+        const today = todayAmman();
+        const since = new Date(Date.now() - 7 * 86400000).toLocaleDateString("en-CA", { timeZone: "Asia/Amman" });
+        const [punches, sheet] = await Promise.all([
+            MobAttPunch.findAll({ where: { empNo, workDate: { [Op.gte]: since } }, order: [["punchedAt", "DESC"]], limit: 40 }),
+            MobAttSheetRow.findAll({ where: { empNo, workDate: { [Op.gte]: since } }, order: [["workDate", "DESC"]] }),
+        ]);
+        const todays = punches.filter((p) => p.workDate === today && p.status === "accepted");
+        const lastToday = todays[0];
+        res.json({
+            success: true,
+            enabled: !!setup?.isActive && locations.length > 0,
+            reason: !setup?.isActive ? "not_enabled" : locations.length === 0 ? "no_location" : null,
+            locations: locations.map(locationJson),
+            rules: { maxAccuracyM: MAX_ACCURACY_M, selfieRequired: true },
+            today,
+            nextType: lastToday?.punchType === "IN" ? "OUT" : "IN",
+            punches: punches.map((p) => ({
+                id: p.id, type: p.punchType, workDate: p.workDate, time: p.localTime,
+                status: p.status, rejectReason: p.rejectReason, distanceM: p.distanceM,
+                locationId: p.locationId,
+            })),
+            sheet: sheet.map((s) => ({ workDate: s.workDate, inTime: s.inTime, outTime: s.outTime, posted: !!s.postedAt })),
+        });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE ME ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load check-in" });
+    }
+});
+
+// POST /punch -- one check-in or check-out.
+router.post("/punch", authenticateToken, uploadSelfie, async (req, res) => {
+    const empNo = myEmpNo(req);
+    if (!empNo) {
+        removeUploaded(req);
+        return res.status(400).json({ success: false, message: "Your account isn't linked to a payroll record." });
+    }
+    try {
+        const type = String(req.body.type || "").toUpperCase();
+        if (type !== "IN" && type !== "OUT") {
+            removeUploaded(req);
+            return res.status(400).json({ success: false, message: "type must be IN or OUT" });
+        }
+        const lat = Number(req.body.lat);
+        const lng = Number(req.body.lng);
+        const hasCoords = Number.isFinite(lat) && Number.isFinite(lng) && !(Math.abs(lat) < 0.001 && Math.abs(lng) < 0.001)
+            && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+        const accuracy = Number(req.body.accuracy);
+        const accuracyM = Number.isFinite(accuracy) ? Math.round(accuracy) : null;
+        const mocked = req.body.mocked === true || req.body.mocked === "true" || req.body.mocked === "1";
+        const deviceInfo = req.body.deviceInfo ? String(req.body.deviceInfo).slice(0, 160) : null;
+
+        const now = new Date();
+        const { workDate, localTime } = ammanNow(now);
+
+        // Double tap / retry guard: not stored, the earlier punch stands.
+        const recent = await MobAttPunch.findOne({
+            where: { empNo, status: "accepted", punchedAt: { [Op.gte]: new Date(now.getTime() - MIN_GAP_SECONDS * 1000) } },
+        });
+        if (recent) {
+            removeUploaded(req);
+            return res.status(429).json({ success: false, reason: "too_soon", message: "You already punched in the last 2 minutes." });
+        }
+
+        const erpEmp = await getErpEmployee(empNo);
+        const setup = await MobAttEmployee.findOne({ where: { empNo } });
+        const locations = await allowedLocationsFor(empNo, setup);
+
+        let nearest = null;
+        if (hasCoords) {
+            for (const l of locations) {
+                const d = distanceMeters(lat, lng, Number(l.lat), Number(l.lng));
+                // "inside" is judged against each location's own radius, so the
+                // best match is the one we are deepest inside (smallest d - r).
+                if (!nearest || d - l.radiusM < nearest.d - nearest.loc.radiusM) nearest = { loc: l, d };
+            }
+        }
+
+        let rejectReason = null;
+        if (!setup?.isActive) rejectReason = "not_enabled";
+        else if (!locations.length) rejectReason = "no_location";
+        else if (!req.file) rejectReason = "no_selfie";
+        else if (!hasCoords) rejectReason = "no_gps";
+        else if (mocked) rejectReason = "mocked";
+        else if (accuracyM == null || accuracyM > MAX_ACCURACY_M) rejectReason = "low_accuracy";
+        else if (!nearest || nearest.d > nearest.loc.radiusM) rejectReason = "outside";
+
+        const punch = await MobAttPunch.create({
+            empNo,
+            compNo: erpEmp?.compNo ?? null,
+            punchType: type,
+            punchedAt: now,
+            workDate,
+            localTime,
+            lat: hasCoords ? lat : null,
+            lng: hasCoords ? lng : null,
+            accuracyM,
+            mocked,
+            locationId: nearest?.loc.id ?? null,
+            distanceM: nearest ? Math.round(nearest.d) : null,
+            status: rejectReason ? "rejected" : "accepted",
+            rejectReason,
+            selfieFile: req.file ? path.basename(req.file.path) : null,
+            deviceInfo,
+        });
+
+        if (!rejectReason) {
+            const row = await refreshSheetRow(empNo, erpEmp?.compNo ?? null, workDate);
+            if (row?.postedAt) await punch.update({ afterPosting: true });
+        }
+
+        res.status(rejectReason ? 422 : 200).json({
+            success: !rejectReason,
+            reason: rejectReason,
+            punch: {
+                id: punch.id, type, workDate, time: localTime, status: punch.status,
+                locationName: nearest?.loc.name ?? null,
+                distanceM: punch.distanceM,
+                radiusM: nearest?.loc.radiusM ?? null,
+                accuracyM,
+            },
+        });
+    } catch (err) {
+        removeUploaded(req);
+        console.error("❌ MOBILE ATTENDANCE PUNCH ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to save the punch" });
+    }
+});
+
+// =========================================================================
+// HR SIDE
+// =========================================================================
+router.use("/hr", authenticateToken, HR, blockGmWrites);
+
+// ---- Locations ----------------------------------------------------------
+router.get("/hr/locations", async (req, res) => {
+    try {
+        const rows = await MobAttLocation.findAll({ order: [["isActive", "DESC"], ["kind", "ASC"], ["name", "ASC"]] });
+        const counts = await MobAttEmployeeLocation.findAll({
+            attributes: ["locationId", [MobAttEmployeeLocation.sequelize.fn("COUNT", "*"), "n"]],
+            group: ["locationId"], raw: true,
+        });
+        const byLoc = Object.fromEntries(counts.map((c) => [c.locationId, Number(c.n)]));
+        res.json({ success: true, items: rows.map((l) => ({ ...locationJson(l), employeeCount: byLoc[l.id] || 0 })) });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE LOCATIONS ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load locations" });
+    }
+});
+
+function parseLocationBody(body, partial = false) {
+    const out = {};
+    const errors = [];
+    if (!partial || body.name !== undefined) {
+        const name = String(body.name || "").trim();
+        if (!name) errors.push("Name is required"); else out.name = name.slice(0, 120);
+    }
+    if (!partial || body.kind !== undefined) {
+        if (!["company", "project", "personal"].includes(body.kind)) errors.push("Kind must be company, project or personal");
+        else out.kind = body.kind;
+    }
+    if (!partial || body.lat !== undefined || body.lng !== undefined) {
+        const lat = Number(body.lat), lng = Number(body.lng);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) errors.push("Pick the location on the map");
+        else { out.lat = lat; out.lng = lng; }
+    }
+    if (!partial || body.radiusM !== undefined) {
+        const r = intOrNull(body.radiusM);
+        if (r == null || r < MIN_RADIUS_M || r > MAX_RADIUS_M) errors.push(`Radius must be ${MIN_RADIUS_M}-${MAX_RADIUS_M} m`);
+        else out.radiusM = r;
+    }
+    if (body.notes !== undefined) out.notes = body.notes ? String(body.notes).slice(0, 255) : null;
+    if (partial && body.isActive !== undefined) out.isActive = !!body.isActive;
+    return { out, errors };
+}
+
+router.post("/hr/locations", async (req, res) => {
+    const { out, errors } = parseLocationBody(req.body);
+    if (errors.length) return res.status(400).json({ success: false, message: errors.join("; ") });
+    try {
+        const row = await MobAttLocation.create({ ...out, createdByUserId: req.user.userId });
+        res.json({ success: true, item: locationJson(row) });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE LOCATION CREATE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to save the location" });
+    }
+});
+
+router.patch("/hr/locations/:id", async (req, res) => {
+    const { out, errors } = parseLocationBody(req.body, true);
+    if (errors.length) return res.status(400).json({ success: false, message: errors.join("; ") });
+    try {
+        const row = await MobAttLocation.findByPk(req.params.id);
+        if (!row) return res.status(404).json({ success: false, message: "Location not found" });
+        await row.update(out);
+        res.json({ success: true, item: locationJson(row) });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE LOCATION UPDATE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to save the location" });
+    }
+});
+
+// A location that punches already point to is only deactivated (kept as
+// evidence); an unused one is deleted.
+router.delete("/hr/locations/:id", async (req, res) => {
+    try {
+        const row = await MobAttLocation.findByPk(req.params.id);
+        if (!row) return res.status(404).json({ success: false, message: "Location not found" });
+        const used = await MobAttPunch.count({ where: { locationId: row.id } });
+        if (used) {
+            await row.update({ isActive: false });
+            return res.json({ success: true, deactivated: true });
+        }
+        await MobAttEmployeeLocation.destroy({ where: { locationId: row.id } });
+        await row.destroy();
+        res.json({ success: true, deleted: true });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE LOCATION DELETE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to delete the location" });
+    }
+});
+
+// ---- Employees ----------------------------------------------------------
+router.get("/hr/employee-search", async (req, res) => {
+    try {
+        const scope = await hrScopeSet(req);
+        const found = (await searchErpEmployees(req.query.q)).filter((e) => !scope || scope.has(e.empNo));
+        res.json({ success: true, items: found.map(employeeJson) });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE EMPLOYEE SEARCH ERROR:", err);
+        res.status(500).json({ success: false, message: "Search failed" });
+    }
+});
+
+router.get("/hr/employees", async (req, res) => {
+    try {
+        const scope = await hrScopeSet(req);
+        const rows = (await MobAttEmployee.findAll({ order: [["empNo", "ASC"]] })).filter((r) => !scope || scope.has(r.empNo));
+        const links = await MobAttEmployeeLocation.findAll({ where: { empNo: { [Op.in]: rows.map((r) => r.empNo) } } });
+        const emps = await loadErpEmployees();
+        res.json({
+            success: true,
+            items: rows.map((r) => ({
+                empNo: r.empNo,
+                isActive: r.isActive,
+                allCompanySites: r.allCompanySites,
+                notes: r.notes,
+                locationIds: links.filter((l) => l.empNo === r.empNo).map((l) => l.locationId),
+                employee: employeeJson(emps.get(r.empNo)),
+            })),
+        });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE EMPLOYEES ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load employees" });
+    }
+});
+
+// PUT /hr/employees/:empNo -- create or update one employee's setup.
+// Body: { isActive, allCompanySites, locationIds: number[], notes }
+router.put("/hr/employees/:empNo", async (req, res) => {
+    const empNo = intOrNull(req.params.empNo);
+    if (!empNo) return res.status(400).json({ success: false, message: "Bad employee number" });
+    if (!(await assertInScope(req, res, empNo))) return;
+    try {
+        const emp = await getErpEmployee(empNo);
+        if (!emp || !emp.active) return res.status(400).json({ success: false, message: "No active ERP employee with this number" });
+        const locationIds = Array.isArray(req.body.locationIds) ? [...new Set(req.body.locationIds.map(intOrNull).filter(Boolean))] : [];
+        if (locationIds.length) {
+            const found = await MobAttLocation.count({ where: { id: { [Op.in]: locationIds } } });
+            if (found !== locationIds.length) return res.status(400).json({ success: false, message: "Unknown location in the list" });
+        }
+        const values = {
+            isActive: req.body.isActive !== false,
+            allCompanySites: !!req.body.allCompanySites,
+            notes: req.body.notes ? String(req.body.notes).slice(0, 255) : null,
+        };
+        const [row, created] = await MobAttEmployee.findOrCreate({ where: { empNo }, defaults: { ...values, createdByUserId: req.user.userId } });
+        if (!created) await row.update(values);
+        await MobAttEmployeeLocation.destroy({ where: { empNo, locationId: { [Op.notIn]: locationIds.length ? locationIds : [0] } } });
+        for (const locationId of locationIds) await MobAttEmployeeLocation.findOrCreate({ where: { empNo, locationId } });
+        res.json({ success: true, created });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE EMPLOYEE SAVE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to save the employee" });
+    }
+});
+
+router.delete("/hr/employees/:empNo", async (req, res) => {
+    const empNo = intOrNull(req.params.empNo);
+    if (!empNo) return res.status(400).json({ success: false, message: "Bad employee number" });
+    if (!(await assertInScope(req, res, empNo))) return;
+    try {
+        await MobAttEmployeeLocation.destroy({ where: { empNo } });
+        await MobAttEmployee.destroy({ where: { empNo } });
+        res.json({ success: true });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE EMPLOYEE DELETE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to remove the employee" });
+    }
+});
+
+// ---- Punches ------------------------------------------------------------
+// GET /hr/punches?date=YYYY-MM-DD&status=accepted|rejected|all&empNo=
+router.get("/hr/punches", async (req, res) => {
+    try {
+        const date = /^\d{4}-\d{2}-\d{2}$/.test(req.query.date || "") ? req.query.date : todayAmman();
+        const where = { workDate: date };
+        if (req.query.status === "accepted" || req.query.status === "rejected") where.status = req.query.status;
+        const empFilter = intOrNull(req.query.empNo);
+        if (empFilter) where.empNo = empFilter;
+        const scope = await hrScopeSet(req);
+        const rows = (await MobAttPunch.findAll({ where, order: [["punchedAt", "DESC"]], limit: 1000 }))
+            .filter((p) => !scope || scope.has(p.empNo));
+        const [emps, locs] = await Promise.all([
+            loadErpEmployees(),
+            MobAttLocation.findAll({ where: { id: { [Op.in]: [...new Set(rows.map((r) => r.locationId).filter(Boolean))] } } }),
+        ]);
+        const locById = Object.fromEntries(locs.map((l) => [l.id, l]));
+        res.json({
+            success: true,
+            date,
+            items: rows.map((p) => ({
+                id: p.id, empNo: p.empNo, type: p.punchType, time: p.localTime, punchedAt: p.punchedAt,
+                status: p.status, rejectReason: p.rejectReason,
+                lat: p.lat != null ? Number(p.lat) : null, lng: p.lng != null ? Number(p.lng) : null,
+                accuracyM: p.accuracyM, mocked: p.mocked, distanceM: p.distanceM,
+                location: p.locationId && locById[p.locationId] ? { id: p.locationId, name: locById[p.locationId].name, radiusM: locById[p.locationId].radiusM } : null,
+                hasSelfie: !!p.selfieFile,
+                afterPosting: p.afterPosting,
+                deviceInfo: p.deviceInfo,
+                employee: employeeJson(emps.get(p.empNo)),
+            })),
+        });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE PUNCHES ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load punches" });
+    }
+});
+
+router.get("/hr/punches/:id/selfie", async (req, res) => {
+    try {
+        const p = await MobAttPunch.findByPk(req.params.id);
+        if (!p?.selfieFile) return res.status(404).json({ success: false, message: "No photo" });
+        if (!(await assertInScope(req, res, p.empNo))) return;
+        const file = path.join(selfieDir, path.basename(p.selfieFile));
+        if (!fs.existsSync(file)) return res.status(404).json({ success: false, message: "Photo file missing" });
+        res.setHeader("Cache-Control", "private, max-age=3600");
+        res.sendFile(file);
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE SELFIE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load the photo" });
+    }
+});
+
+// ---- Daily sheet ---------------------------------------------------------
+// GET /hr/sheet?posted=no|yes|all&dateFrom&dateTo&search
+router.get("/hr/sheet", async (req, res) => {
+    try {
+        const where = {};
+        if (req.query.posted === "yes") where.postedAt = { [Op.ne]: null };
+        else if (req.query.posted !== "all") where.postedAt = null;
+        const { dateFrom, dateTo } = req.query;
+        if (dateFrom || dateTo) {
+            where.workDate = {};
+            if (/^\d{4}-\d{2}-\d{2}$/.test(dateFrom || "")) where.workDate[Op.gte] = dateFrom;
+            if (/^\d{4}-\d{2}-\d{2}$/.test(dateTo || "")) where.workDate[Op.lte] = dateTo;
+        }
+        const emps = await loadErpEmployees();
+        const search = String(req.query.search || "").trim().toLowerCase();
+        if (search) {
+            const ids = /^\d+$/.test(search) ? [Number(search)]
+                : [...emps.values()].filter((e) => (e.nameAr || "").toLowerCase().includes(search) || (e.nameEn || "").toLowerCase().includes(search)).map((e) => e.empNo);
+            where.empNo = { [Op.in]: ids.length ? ids : [0] };
+        }
+        const scope = await hrScopeSet(req);
+        const rows = (await MobAttSheetRow.findAll({ where, order: [["workDate", "DESC"], ["empNo", "ASC"]], limit: 2000 }))
+            .filter((r) => !scope || scope.has(r.empNo));
+
+        // Punch counts per row so HR sees how many readings fed it.
+        const punchRows = rows.length ? await MobAttPunch.findAll({
+            where: { status: "accepted", [Op.or]: rows.map((r) => ({ empNo: r.empNo, workDate: r.workDate })) },
+            attributes: ["empNo", "workDate", "punchType", "localTime"],
+            order: [["punchedAt", "ASC"]],
+        }) : [];
+        const punchesByKey = {};
+        for (const p of punchRows) (punchesByKey[`${p.empNo}|${p.workDate}`] ||= []).push({ type: p.punchType, time: p.localTime });
+
+        const locIds = [...new Set(rows.flatMap((r) => [r.inLocationId, r.outLocationId]).filter(Boolean))];
+        const locs = locIds.length ? await MobAttLocation.findAll({ where: { id: { [Op.in]: locIds } } }) : [];
+        const locName = Object.fromEntries(locs.map((l) => [l.id, l.name]));
+        const userNames = await resolveUserNames(rows.map((r) => r.postedByUserId).filter(Boolean));
+
+        res.json({
+            success: true,
+            items: rows.map((r) => ({
+                id: r.id, empNo: r.empNo, compNo: r.compNo, workDate: r.workDate,
+                inTime: r.inTime, outTime: r.outTime,
+                inLocation: r.inLocationId ? locName[r.inLocationId] || null : null,
+                outLocation: r.outLocationId ? locName[r.outLocationId] || null : null,
+                isEdited: r.isEdited, hrNote: r.hrNote,
+                postedAt: r.postedAt,
+                postedBy: r.postedByUserId ? (userNames[r.postedByUserId]?.name || null) : null,
+                punches: punchesByKey[`${r.empNo}|${r.workDate}`] || [],
+                employee: employeeJson(emps.get(r.empNo)),
+            })),
+        });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE SHEET ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load the sheet" });
+    }
+});
+
+// PATCH /hr/sheet/:id -- HR fixes in/out before confirming. Body:
+// { inTime: 'HH:MM'|'' , outTime: 'HH:MM'|'', hrNote }
+router.patch("/hr/sheet/:id", async (req, res) => {
+    try {
+        const row = await MobAttSheetRow.findByPk(req.params.id);
+        if (!row) return res.status(404).json({ success: false, message: "Row not found" });
+        if (!(await assertInScope(req, res, row.empNo))) return;
+        if (row.postedAt) return res.status(400).json({ success: false, message: "Already posted to the ERP; undo the post first" });
+        const timeRe = /^([01]\d|2[0-3]):[0-5]\d$/;
+        const { inTime, outTime, hrNote } = req.body;
+        for (const [k, v] of [["inTime", inTime], ["outTime", outTime]]) {
+            if (v != null && v !== "" && !timeRe.test(v)) return res.status(400).json({ success: false, message: `${k} must be HH:MM` });
+        }
+        const next = {
+            inTime: inTime === "" ? null : (inTime ?? row.inTime),
+            outTime: outTime === "" ? null : (outTime ?? row.outTime),
+        };
+        if (next.inTime && next.outTime && next.outTime <= next.inTime) {
+            return res.status(400).json({ success: false, message: "Out time must be after in time" });
+        }
+        const changedTimes = next.inTime !== row.inTime || next.outTime !== row.outTime;
+        await row.update({
+            ...next,
+            isEdited: row.isEdited || changedTimes,
+            ...(hrNote !== undefined ? { hrNote: hrNote ? String(hrNote).slice(0, 255) : null } : {}),
+        });
+        res.json({ success: true });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE SHEET EDIT ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to update the row" });
+    }
+});
+
+// POST /hr/sheet/:id/reset -- drop HR's edit, rebuild from the punches.
+router.post("/hr/sheet/:id/reset", async (req, res) => {
+    try {
+        const row = await MobAttSheetRow.findByPk(req.params.id);
+        if (!row) return res.status(404).json({ success: false, message: "Row not found" });
+        if (!(await assertInScope(req, res, row.empNo))) return;
+        if (row.postedAt) return res.status(400).json({ success: false, message: "Already posted to the ERP" });
+        await row.update({ isEdited: false });
+        await refreshSheetRow(row.empNo, row.compNo, row.workDate);
+        res.json({ success: true });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE SHEET RESET ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to reset the row" });
+    }
+});
+
+// POST /hr/sheet/confirm -- write the selected unposted rows into the ERP.
+// Body: { ids: number[] }. Rows with no IN time, no company or an employee
+// missing from the ERP are skipped and reported back.
+router.post("/hr/sheet/confirm", HR_CONFIRM, async (req, res) => {
+    const ids = Array.isArray(req.body.ids) ? req.body.ids.map(intOrNull).filter(Boolean) : [];
+    if (!ids.length) return res.status(400).json({ success: false, message: "No rows selected" });
+    try {
+        const scope = await hrScopeSet(req);
+        const rows = (await MobAttSheetRow.findAll({ where: { id: { [Op.in]: ids }, postedAt: null } }))
+            .filter((r) => !scope || scope.has(r.empNo));
+        if (!rows.length) return res.status(400).json({ success: false, message: "None of the selected rows are pending" });
+
+        const emps = await loadErpEmployees({ fresh: true });
+        const byComp = {};
+        for (const r of rows) {
+            const compNo = emps.get(r.empNo)?.compNo ?? r.compNo;
+            if (compNo != null) (byComp[compNo] ||= []).push(r.empNo);
+        }
+        const shiftByComp = {};
+        const progByComp = {};
+        for (const [comp, empNos] of Object.entries(byComp)) {
+            const c = Number(comp);
+            [shiftByComp[c], progByComp[c]] = await Promise.all([resolveShiftAssignments(c, empNos), getDailyPrograms(c)]);
+        }
+
+        const posted = [];
+        const skipped = [];
+        for (const r of rows) {
+            const emp = emps.get(r.empNo);
+            const compNo = emp?.compNo ?? r.compNo;
+            if (!emp || compNo == null) { skipped.push({ id: r.id, reason: "employee_not_in_erp" }); continue; }
+            if (!r.inTime) { skipped.push({ id: r.id, reason: "no_in_time" }); continue; }
+            const shiftNo = shiftByComp[compNo]?.[r.empNo];
+            const schedule = shiftNo != null ? progByComp[compNo]?.[String(shiftNo)] : undefined;
+            try {
+                const book = await postDayToErp({
+                    compNo, empNo: r.empNo, workDate: r.workDate,
+                    inTime: r.inTime, outTime: r.outTime, shiftNo, schedule,
+                });
+                await r.update({
+                    compNo,
+                    postedAt: new Date(),
+                    postedByUserId: req.user.userId,
+                    postedAsNewRow: book.postedAsNewRow,
+                    postedShiftFields: book.postedShiftFields,
+                    postedInTime: r.inTime,
+                    postedOutTime: r.outTime,
+                });
+                posted.push(r.id);
+            } catch (err) {
+                console.error(`❌ MOBILE ATTENDANCE POST ROW ${r.id} ERROR:`, err);
+                skipped.push({ id: r.id, reason: "erp_error" });
+            }
+        }
+        res.json({ success: true, posted: posted.length, skipped });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE CONFIRM ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to post to the ERP" });
+    }
+});
+
+// POST /hr/sheet/:id/undo -- take a posted day back out of the ERP; the
+// row returns to pending (with its times) for HR to fix and confirm again.
+router.post("/hr/sheet/:id/undo", HR_CONFIRM, async (req, res) => {
+    try {
+        const row = await MobAttSheetRow.findByPk(req.params.id);
+        if (!row) return res.status(404).json({ success: false, message: "Row not found" });
+        if (!(await assertInScope(req, res, row.empNo))) return;
+        if (!row.postedAt) return res.status(400).json({ success: false, message: "This row is not posted" });
+        await undoDayInErp({
+            compNo: row.compNo, empNo: row.empNo, workDate: row.workDate,
+            postedAsNewRow: row.postedAsNewRow, postedShiftFields: row.postedShiftFields,
+            inTime: row.postedInTime, outTime: row.postedOutTime,
+        });
+        await row.update({
+            postedAt: null, postedByUserId: null, postedAsNewRow: null, postedShiftFields: null,
+            postedInTime: null, postedOutTime: null,
+        });
+        res.json({ success: true });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE UNDO ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to undo the post" });
+    }
+});
+
+// DELETE /hr/sheet/:id -- discard an unposted row (its punches stay as
+// evidence). A posted row must be undone first.
+router.delete("/hr/sheet/:id", async (req, res) => {
+    try {
+        const row = await MobAttSheetRow.findByPk(req.params.id);
+        if (!row) return res.status(404).json({ success: false, message: "Row not found" });
+        if (!(await assertInScope(req, res, row.empNo))) return;
+        if (row.postedAt) return res.status(400).json({ success: false, message: "Posted to the ERP; undo the post first" });
+        await row.destroy();
+        res.json({ success: true });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE SHEET DELETE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to delete the row" });
+    }
+});
+
+export default router;
