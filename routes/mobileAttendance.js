@@ -220,7 +220,15 @@ router.post("/punch", authenticateToken, uploadSelfie, async (req, res) => {
         const accuracy = Number(req.body.accuracy);
         const accuracyM = Number.isFinite(accuracy) ? Math.round(accuracy) : null;
         const mocked = req.body.mocked === true || req.body.mocked === "true" || req.body.mocked === "1";
-        const deviceInfo = req.body.deviceInfo ? String(req.body.deviceInfo).slice(0, 160) : null;
+        // Web punches (Employee Portal in a browser, 2026-12-11) must come
+        // from a real GPS fix: browsers give a GPS fix an altitude, while a
+        // PC's network/Wi-Fi location guess has none -- so a web punch with
+        // no altitude is rejected as "not_gps". Mobile keeps its own checks.
+        const source = String(req.body.source || "").toLowerCase() === "web" ? "web" : "mobile";
+        const altitude = Number(req.body.altitude);
+        const hasAltitude = req.body.altitude != null && req.body.altitude !== "" && Number.isFinite(altitude);
+        const rawDevice = req.body.deviceInfo ? String(req.body.deviceInfo) : "";
+        const deviceInfo = (source === "web" ? `[web] ${rawDevice}` : rawDevice).slice(0, 160) || null;
 
         const now = new Date();
         const { workDate, localTime } = ammanNow(now);
@@ -254,6 +262,7 @@ router.post("/punch", authenticateToken, uploadSelfie, async (req, res) => {
         else if (!req.file) rejectReason = "no_selfie";
         else if (!hasCoords) rejectReason = "no_gps";
         else if (mocked) rejectReason = "mocked";
+        else if (source === "web" && !hasAltitude) rejectReason = "not_gps";
         else if (accuracyM == null || accuracyM > MAX_ACCURACY_M) rejectReason = "low_accuracy";
         else if (!nearest || nearest.d > nearest.loc.radiusM) rejectReason = "outside";
 
