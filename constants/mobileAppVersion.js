@@ -6,8 +6,8 @@
 // find out a newer build exists. LATEST_VERSION_CODE must match the
 // versionCode actually baked into that APK (mobile/app.config.js's
 // android.versionCode).
-export const LATEST_VERSION_CODE = 12;
-export const LATEST_VERSION_NAME = "1.0.11";
+export const LATEST_VERSION_CODE = 13;
+export const LATEST_VERSION_NAME = "1.0.12";
 
 // Devices below this versionCode get a mandatory (non-dismissible) update
 // screen (HomeScreen) and, for any build new enough to report its version
@@ -19,7 +19,8 @@ export const LATEST_VERSION_NAME = "1.0.11";
 // ever wanted again for a specific release.
 // 1.0.10 published as a FORCED update 2026-12-01 (moves every phone to app.petralu.net before the 3 Dec server move).
 // 1.0.11 published as a FORCED update 2026-12-10 (mobile check-in by location).
-export const MIN_SUPPORTED_VERSION_CODE = 12;
+// 1.0.12 published as a FORCED update 2026-12-11 (server address -> app.petralu.net:8000 after the Thuhaiba move; 443 is AnyConnect on the new line).
+export const MIN_SUPPORTED_VERSION_CODE = 13;
 
 // Full devtunnel URL, not a relative path -- an OLD installed app may have
 // its own API_BASE_URL baked in as the LAN address (see mobile/src/
@@ -39,7 +40,7 @@ export const MIN_SUPPORTED_VERSION_CODE = 12;
 // future release: rename the built APK to
 // `petra-mobile-v${LATEST_VERSION_NAME}.apk` before `gh release upload`.
 // Served by this backend (public/downloads) on the new domain; 1.0.10 was also on GitHub release v1.0.10.
-export const DOWNLOAD_URL = "https://app.petralu.net/downloads/petra-mobile-v1.0.11.apk";
+export const DOWNLOAD_URL = "https://app.petralu.net:8000/downloads/petra-mobile-v1.0.12.apk";
 
 // What actually gets handed to a person (push notification body, the
 // login-rejection response, the in-app update modal/toast) instead of
@@ -48,13 +49,13 @@ export const DOWNLOAD_URL = "https://app.petralu.net/downloads/petra-mobile-v1.0
 // download with no page, no version info, no "what do I do next"). This
 // points at GET /update instead, a small friendly HTML page (see index.js)
 // that explains what's happening and links to DOWNLOAD_URL itself.
-export const UPDATE_PAGE_URL = "https://app.petralu.net/update";
+export const UPDATE_PAGE_URL = "https://app.petralu.net:8000/update";
 
 // "What's new" copy for the current LATEST_VERSION_NAME release (see
 // mobile/CHANGELOG.md), rendered by GET /update (index.js)'s inline
 // <strong>What's new:</strong> paragraph. Update both strings together
 // with the version bump above every time a new release goes live.
 export const WHATS_NEW_EN =
-    "Check in and out of work from the app at your work location. For now this is only for the Installation department and the Muqabalain store.";
+    "After the server move to Thuhaiba, the app connects to the new server address (app.petralu.net:8000). Please update to keep using the app.";
 export const WHATS_NEW_AR =
-    "تسجيل الدخول والخروج من الدوام عبر التطبيق من موقع عملك. متاحة حالياً لقسم التركيب ومستودع المقابلين فقط.";
+    "بعد نقل السيرفرات إلى الذهيبة، يتصل التطبيق بعنوان السيرفر الجديد (app.petralu.net:8000). يرجى التحديث لمتابعة استخدام التطبيق.";

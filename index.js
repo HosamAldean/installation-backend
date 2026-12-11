@@ -127,6 +127,8 @@ const staticAllowedOrigins = [
     'https://petralu.net',
     'https://www.petralu.net',
     'https://app.petralu.net',
+    // Temporary public port after the Thuhaiba move (2026-12-11): 443 on the new line is AnyConnect
+    'https://app.petralu.net:8000',
 ];
 
 app.use(cors({
