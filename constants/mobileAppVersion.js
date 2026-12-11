@@ -6,8 +6,8 @@
 // find out a newer build exists. LATEST_VERSION_CODE must match the
 // versionCode actually baked into that APK (mobile/app.config.js's
 // android.versionCode).
-export const LATEST_VERSION_CODE = 13;
-export const LATEST_VERSION_NAME = "1.0.12";
+export const LATEST_VERSION_CODE = 14;
+export const LATEST_VERSION_NAME = "1.0.13";
 
 // Devices below this versionCode get a mandatory (non-dismissible) update
 // screen (HomeScreen) and, for any build new enough to report its version
@@ -20,7 +20,8 @@ export const LATEST_VERSION_NAME = "1.0.12";
 // 1.0.10 published as a FORCED update 2026-12-01 (moves every phone to app.petralu.net before the 3 Dec server move).
 // 1.0.11 published as a FORCED update 2026-12-10 (mobile check-in by location).
 // 1.0.12 published as a FORCED update 2026-12-11 (server address -> app.petralu.net:8000 after the Thuhaiba move; 443 is AnyConnect on the new line).
-export const MIN_SUPPORTED_VERSION_CODE = 13;
+// 1.0.13 published as a FORCED update 2026-12-11 (check-in button only inside the work location; toast fix).
+export const MIN_SUPPORTED_VERSION_CODE = 14;
 
 // Full devtunnel URL, not a relative path -- an OLD installed app may have
 // its own API_BASE_URL baked in as the LAN address (see mobile/src/
@@ -40,7 +41,7 @@ export const MIN_SUPPORTED_VERSION_CODE = 13;
 // future release: rename the built APK to
 // `petra-mobile-v${LATEST_VERSION_NAME}.apk` before `gh release upload`.
 // Served by this backend (public/downloads) on the new domain; 1.0.10 was also on GitHub release v1.0.10.
-export const DOWNLOAD_URL = "https://app.petralu.net:8000/downloads/petra-mobile-v1.0.12.apk";
+export const DOWNLOAD_URL = "https://app.petralu.net:8000/downloads/petra-mobile-v1.0.13.apk";
 
 // What actually gets handed to a person (push notification body, the
 // login-rejection response, the in-app update modal/toast) instead of
@@ -56,6 +57,6 @@ export const UPDATE_PAGE_URL = "https://app.petralu.net:8000/update";
 // <strong>What's new:</strong> paragraph. Update both strings together
 // with the version bump above every time a new release goes live.
 export const WHATS_NEW_EN =
-    "After the server move to Thuhaiba, the app connects to the new server address (app.petralu.net:8000). Please update to keep using the app.";
+    "Check in / out now works only inside your work location: the button is available only when your phone is inside the location with a good GPS signal. Messages on the check-in and HR chat screens are fixed.";
 export const WHATS_NEW_AR =
-    "بعد نقل السيرفرات إلى الذهيبة، يتصل التطبيق بعنوان السيرفر الجديد (app.petralu.net:8000). يرجى التحديث لمتابعة استخدام التطبيق.";
+    "تسجيل الدخول / الخروج يعمل الآن فقط داخل موقع عملك: الزر متاح فقط عندما يكون هاتفك داخل الموقع مع إشارة GPS جيدة. تم إصلاح الرسائل في شاشتي تسجيل الحضور ومحادثة الموارد البشرية.";
