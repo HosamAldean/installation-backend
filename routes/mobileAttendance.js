@@ -88,6 +88,14 @@ function ammanNow(date = new Date()) {
 }
 function todayAmman() { return ammanNow().workDate; }
 
+// Punch type is decided by the Amman clock (user rule 2026-12-13):
+// 00:00-10:59 = check IN, 11:00-23:59 = check OUT. The client's own
+// choice is ignored, so every app/web version follows the same rule.
+const OUT_FROM_HOUR = 11;
+function punchTypeFor(localTime) {
+    return Number(String(localTime).slice(0, 2)) < OUT_FROM_HOUR ? "IN" : "OUT";
+}
+
 function distanceMeters(lat1, lng1, lat2, lng2) {
     const R = 6371000;
     const toRad = (d) => (d * Math.PI) / 180;
@@ -177,8 +185,6 @@ router.get("/me", authenticateToken, async (req, res) => {
             MobAttPunch.findAll({ where: { empNo, workDate: { [Op.gte]: since } }, order: [["punchedAt", "DESC"]], limit: 40 }),
             MobAttSheetRow.findAll({ where: { empNo, workDate: { [Op.gte]: since } }, order: [["workDate", "DESC"]] }),
         ]);
-        const todays = punches.filter((p) => p.workDate === today && p.status === "accepted");
-        const lastToday = todays[0];
         res.json({
             success: true,
             enabled: !!setup?.isActive && locations.length > 0,
@@ -186,7 +192,7 @@ router.get("/me", authenticateToken, async (req, res) => {
             locations: locations.map(locationJson),
             rules: { maxAccuracyM: MAX_ACCURACY_M, selfieRequired: true },
             today,
-            nextType: lastToday?.punchType === "IN" ? "OUT" : "IN",
+            nextType: punchTypeFor(ammanNow().localTime),
             punches: punches.map((p) => ({
                 id: p.id, type: p.punchType, workDate: p.workDate, time: p.localTime,
                 status: p.status, rejectReason: p.rejectReason, distanceM: p.distanceM,
@@ -208,11 +214,6 @@ router.post("/punch", authenticateToken, uploadSelfie, async (req, res) => {
         return res.status(400).json({ success: false, message: "Your account isn't linked to a payroll record." });
     }
     try {
-        const type = String(req.body.type || "").toUpperCase();
-        if (type !== "IN" && type !== "OUT") {
-            removeUploaded(req);
-            return res.status(400).json({ success: false, message: "type must be IN or OUT" });
-        }
         const lat = Number(req.body.lat);
         const lng = Number(req.body.lng);
         const hasCoords = Number.isFinite(lat) && Number.isFinite(lng) && !(Math.abs(lat) < 0.001 && Math.abs(lng) < 0.001)
@@ -232,6 +233,7 @@ router.post("/punch", authenticateToken, uploadSelfie, async (req, res) => {
 
         const now = new Date();
         const { workDate, localTime } = ammanNow(now);
+        const type = punchTypeFor(localTime);
 
         // Double tap / retry guard: not stored, the earlier punch stands.
         const recent = await MobAttPunch.findOne({
