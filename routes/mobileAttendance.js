@@ -588,11 +588,22 @@ router.get("/hr/sheet", async (req, res) => {
         // Punch counts per row so HR sees how many readings fed it.
         const punchRows = rows.length ? await MobAttPunch.findAll({
             where: { status: "accepted", [Op.or]: rows.map((r) => ({ empNo: r.empNo, workDate: r.workDate })) },
-            attributes: ["empNo", "workDate", "punchType", "localTime"],
+            attributes: ["id", "empNo", "workDate", "punchType", "localTime", "selfieFile"],
             order: [["punchedAt", "ASC"]],
         }) : [];
         const punchesByKey = {};
-        for (const p of punchRows) (punchesByKey[`${p.empNo}|${p.workDate}`] ||= []).push({ type: p.punchType, time: p.localTime });
+        for (const p of punchRows) (punchesByKey[`${p.empNo}|${p.workDate}`] ||= []).push({ id: p.id, type: p.punchType, time: p.localTime, hasSelfie: !!p.selfieFile });
+        // Selfies for the sheet row (2026-12-13): the first IN and the last OUT
+        // punch of the day -- the same punches refreshSheetRow takes times from.
+        const selfiesOf = (list = []) => {
+            const firstIn = list.find((p) => p.type === "IN");
+            const outs = list.filter((p) => p.type === "OUT" && (!firstIn || p.time >= firstIn.time));
+            const lastOut = outs[outs.length - 1];
+            return {
+                inPunchId: firstIn?.hasSelfie ? firstIn.id : null,
+                outPunchId: lastOut?.hasSelfie ? lastOut.id : null,
+            };
+        };
 
         const locIds = [...new Set(rows.flatMap((r) => [r.inLocationId, r.outLocationId]).filter(Boolean))];
         const locs = locIds.length ? await MobAttLocation.findAll({ where: { id: { [Op.in]: locIds } } }) : [];
@@ -609,7 +620,8 @@ router.get("/hr/sheet", async (req, res) => {
                 isEdited: r.isEdited, hrNote: r.hrNote,
                 postedAt: r.postedAt,
                 postedBy: r.postedByUserId ? (userNames[r.postedByUserId]?.name || null) : null,
-                punches: punchesByKey[`${r.empNo}|${r.workDate}`] || [],
+                punches: (punchesByKey[`${r.empNo}|${r.workDate}`] || []).map(({ type, time }) => ({ type, time })),
+                ...selfiesOf(punchesByKey[`${r.empNo}|${r.workDate}`]),
                 employee: employeeJson(emps.get(r.empNo)),
             })),
         });
