@@ -92,6 +92,16 @@ function todayAmman() { return ammanNow().workDate; }
 // 00:00-10:59 = check IN, 11:00-23:59 = check OUT. The client's own
 // choice is ignored, so every app/web version follows the same rule.
 const OUT_FROM_HOUR = 11;
+
+// Fresh-location rule (2026-12-13): phones sometimes hand back an old saved
+// GPS fix (seen: same exact point at 07:34 check-in and 16:06 check-out).
+// Clients send locationAgeS = seconds between the GPS fix and the send
+// (phone clock vs. same phone clock, so clock skew doesn't matter). A punch
+// with no age, an age over MAX_LOCATION_AGE_S, or exactly the same lat/lng as
+// one of the employee's earlier punches is rejected as "stale_location".
+// The age allows for the time on the selfie camera after the location check.
+const MAX_LOCATION_AGE_S = 120;
+const SAME_POINT_LOOKBACK_DAYS = 30;
 function punchTypeFor(localTime) {
     return Number(String(localTime).slice(0, 2)) < OUT_FROM_HOUR ? "IN" : "OUT";
 }
@@ -228,6 +238,9 @@ router.post("/punch", authenticateToken, uploadSelfie, async (req, res) => {
         const source = String(req.body.source || "").toLowerCase() === "web" ? "web" : "mobile";
         const altitude = Number(req.body.altitude);
         const hasAltitude = req.body.altitude != null && req.body.altitude !== "" && Number.isFinite(altitude);
+        const locationAgeRaw = Number(req.body.locationAgeS);
+        const locationAgeS = req.body.locationAgeS != null && req.body.locationAgeS !== "" && Number.isFinite(locationAgeRaw)
+            ? Math.round(locationAgeRaw) : null;
         const rawDevice = req.body.deviceInfo ? String(req.body.deviceInfo) : "";
         const deviceInfo = (source === "web" ? `[web] ${rawDevice}` : rawDevice).slice(0, 160) || null;
 
@@ -258,6 +271,18 @@ router.post("/punch", authenticateToken, uploadSelfie, async (req, res) => {
             }
         }
 
+        // Same exact point as an earlier punch = a reused saved location.
+        let samePoint = null;
+        if (hasCoords) {
+            samePoint = await MobAttPunch.findOne({
+                where: {
+                    empNo, lat: lat.toFixed(7), lng: lng.toFixed(7),
+                    punchedAt: { [Op.gte]: new Date(now.getTime() - SAME_POINT_LOOKBACK_DAYS * 86400000) },
+                },
+                attributes: ["id"],
+            });
+        }
+
         let rejectReason = null;
         if (!setup?.isActive) rejectReason = "not_enabled";
         else if (!locations.length) rejectReason = "no_location";
@@ -265,6 +290,7 @@ router.post("/punch", authenticateToken, uploadSelfie, async (req, res) => {
         else if (!hasCoords) rejectReason = "no_gps";
         else if (mocked) rejectReason = "mocked";
         else if (source === "web" && !hasAltitude) rejectReason = "not_gps";
+        else if (locationAgeS == null || locationAgeS < -30 || locationAgeS > MAX_LOCATION_AGE_S || samePoint) rejectReason = "stale_location";
         else if (accuracyM == null || accuracyM > MAX_ACCURACY_M) rejectReason = "low_accuracy";
         else if (!nearest || nearest.d > nearest.loc.radiusM) rejectReason = "outside";
 
