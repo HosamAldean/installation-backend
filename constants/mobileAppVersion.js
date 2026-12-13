@@ -6,8 +6,8 @@
 // find out a newer build exists. LATEST_VERSION_CODE must match the
 // versionCode actually baked into that APK (mobile/app.config.js's
 // android.versionCode).
-export const LATEST_VERSION_CODE = 14;
-export const LATEST_VERSION_NAME = "1.0.13";
+export const LATEST_VERSION_CODE = 15;
+export const LATEST_VERSION_NAME = "1.0.14";
 
 // Devices below this versionCode get a mandatory (non-dismissible) update
 // screen (HomeScreen) and, for any build new enough to report its version
@@ -21,7 +21,8 @@ export const LATEST_VERSION_NAME = "1.0.13";
 // 1.0.11 published as a FORCED update 2026-12-10 (mobile check-in by location).
 // 1.0.12 published as a FORCED update 2026-12-11 (server address -> app.petralu.net:8000 after the Thuhaiba move; 443 is AnyConnect on the new line).
 // 1.0.13 published as a FORCED update 2026-12-11 (check-in button only inside the work location; toast fix).
-export const MIN_SUPPORTED_VERSION_CODE = 14;
+// 1.0.14 published as a FORCED update 2026-12-13 (new GPS reading required for check in/out; IN/OUT by time of day).
+export const MIN_SUPPORTED_VERSION_CODE = 15;
 
 // Full devtunnel URL, not a relative path -- an OLD installed app may have
 // its own API_BASE_URL baked in as the LAN address (see mobile/src/
@@ -41,7 +42,7 @@ export const MIN_SUPPORTED_VERSION_CODE = 14;
 // future release: rename the built APK to
 // `petra-mobile-v${LATEST_VERSION_NAME}.apk` before `gh release upload`.
 // Served by this backend (public/downloads) on the new domain; 1.0.10 was also on GitHub release v1.0.10.
-export const DOWNLOAD_URL = "https://app.petralu.net:8000/downloads/petra-mobile-v1.0.13.apk";
+export const DOWNLOAD_URL = "https://app.petralu.net:8000/downloads/petra-mobile-v1.0.14.apk";
 
 // What actually gets handed to a person (push notification body, the
 // login-rejection response, the in-app update modal/toast) instead of
@@ -57,6 +58,6 @@ export const UPDATE_PAGE_URL = "https://app.petralu.net:8000/update";
 // <strong>What's new:</strong> paragraph. Update both strings together
 // with the version bump above every time a new release goes live.
 export const WHATS_NEW_EN =
-    "Check in / out now works only inside your work location: the button is available only when your phone is inside the location with a good GPS signal. Messages on the check-in and HR chat screens are fixed.";
+    "Check in / out now needs a new GPS reading: the app waits for your phone's current location and no longer accepts an old saved one. Check in or check out is chosen by the time: until 10:59 AM it is Check in, from 11:00 AM it is Check out.";
 export const WHATS_NEW_AR =
-    "تسجيل الدخول / الخروج يعمل الآن فقط داخل موقع عملك: الزر متاح فقط عندما يكون هاتفك داخل الموقع مع إشارة GPS جيدة. تم إصلاح الرسائل في شاشتي تسجيل الحضور ومحادثة الموارد البشرية.";
+    "تسجيل الدخول / الخروج يحتاج الآن قراءة GPS جديدة: ينتظر التطبيق موقع هاتفك الحالي ولا يقبل موقعاً قديماً محفوظاً. يتم اختيار الدخول أو الخروج حسب الوقت: حتى 10:59 صباحاً تسجيل دخول، ومن 11:00 صباحاً تسجيل خروج.";
