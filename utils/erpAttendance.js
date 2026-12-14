@@ -151,7 +151,9 @@ const SHIFT_FIELDS = ["ShiftNo", "Prog_IN", "Prog_Out", "ShiftHrs", "Daily_Prog"
 // VacType next to real punches hides the day from the ERP's own daily
 // attendance report -- seen live on the Ittihad import). Returns the
 // bookkeeping undo needs.
-export async function postDayToErp({ compNo, empNo, workDate, inTime, outTime, shiftNo, schedule }) {
+// staleTimes (re-post, 2026-12-14): times an earlier post wrote to
+// TA_ReadData that are no longer the day's IN/OUT -- removed (our rows only).
+export async function postDayToErp({ compNo, empNo, workDate, inTime, outTime, shiftNo, schedule, staleTimes = [] }) {
     const fields = [...SUMMARY_FIELDS];
     const params = SUMMARY_FIELDS.map((f) => `@${f}`);
     if (schedule) {
@@ -184,6 +186,9 @@ export async function postDayToErp({ compNo, empNo, workDate, inTime, outTime, s
         } else {
             await request.query(`INSERT INTO [DB].[dbo].[TA_EmpTimeSheet] (CompNo, SDate, EmpNo, ${fields.join(", ")})
                                  VALUES (@compNo, @sDate, @empNo, ${params.join(", ")})`);
+        }
+        for (const t of staleTimes) {
+            if (t && t !== inTime && t !== outTime) await deleteReadDataPunch(pool, { compNo, empNo, workDate, time: t, onlyMobile: true });
         }
         if (inTime) await writeReadDataPunch(pool, { compNo, empNo, workDate, time: inTime, keyF: "IN", shiftNo });
         if (outTime) await writeReadDataPunch(pool, { compNo, empNo, workDate, time: outTime, keyF: "OUT", shiftNo });

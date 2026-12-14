@@ -19,7 +19,7 @@ import express from "express";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
-import { Op } from "sequelize";
+import { Op, literal } from "sequelize";
 import { authenticateToken } from "../middleware/auth.js";
 import { requirePermission, blockGmWrites } from "../middleware/permissions.js";
 import { PERMISSIONS } from "../constants/permissions.js";
@@ -144,7 +144,7 @@ async function refreshSheetRow(empNo, compNo, workDate) {
         order: [["punchedAt", "ASC"]],
     });
     let row = await MobAttSheetRow.findOne({ where: { empNo, workDate } });
-    if (row?.postedAt || row?.isEdited) return row;
+    if (row?.isEdited) return row;
     const firstIn = punches.find((p) => p.punchType === "IN");
     const outs = punches.filter((p) => p.punchType === "OUT" && (!firstIn || p.localTime >= firstIn.localTime));
     const lastOut = outs[outs.length - 1];
@@ -155,10 +155,21 @@ async function refreshSheetRow(empNo, compNo, workDate) {
         inLocationId: firstIn?.locationId ?? null,
         outLocationId: lastOut?.locationId ?? null,
     };
+    // A posted day still takes later punches (2026-12-14: HR posted 13 Dec at
+    // 14:39 and every OUT after that was lost). The ERP keeps what was posted
+    // (postedInTime/postedOutTime) until HR posts the row again -- see
+    // needsRepost.
+    if (row?.postedAt) delete values.compNo;
     if (row) await row.update(values);
     else row = await MobAttSheetRow.create({ empNo, workDate, ...values });
     return row;
 }
+
+// Posted, but punches arriving after the post changed its IN/OUT.
+function needsRepost(r) {
+    return !!r.postedAt && ((r.inTime || null) !== (r.postedInTime || null) || (r.outTime || null) !== (r.postedOutTime || null));
+}
+const NEEDS_REPOST_SQL = "(postedAt IS NOT NULL AND (NOT (inTime <=> postedInTime) OR NOT (outTime <=> postedOutTime)))";
 
 async function hrScopeSet(req) {
     if (!isHrScopedRole(req.user.role)) return null; // unscoped (hr_manager, admin, ...)
@@ -567,7 +578,8 @@ router.get("/hr/sheet", async (req, res) => {
     try {
         const where = {};
         if (req.query.posted === "yes") where.postedAt = { [Op.ne]: null };
-        else if (req.query.posted !== "all") where.postedAt = null;
+        // "Not posted" also lists posted days that changed after the post.
+        else if (req.query.posted !== "all") where[Op.or] = [{ postedAt: null }, literal(NEEDS_REPOST_SQL)];
         const { dateFrom, dateTo } = req.query;
         if (dateFrom || dateTo) {
             where.workDate = {};
@@ -619,6 +631,8 @@ router.get("/hr/sheet", async (req, res) => {
                 outLocation: r.outLocationId ? locName[r.outLocationId] || null : null,
                 isEdited: r.isEdited, hrNote: r.hrNote,
                 postedAt: r.postedAt,
+                needsRepost: needsRepost(r),
+                postedInTime: r.postedInTime, postedOutTime: r.postedOutTime,
                 postedBy: r.postedByUserId ? (userNames[r.postedByUserId]?.name || null) : null,
                 punches: (punchesByKey[`${r.empNo}|${r.workDate}`] || []).map(({ type, time }) => ({ type, time })),
                 ...selfiesOf(punchesByKey[`${r.empNo}|${r.workDate}`]),
@@ -688,8 +702,8 @@ router.post("/hr/sheet/confirm", HR_CONFIRM, async (req, res) => {
     if (!ids.length) return res.status(400).json({ success: false, message: "No rows selected" });
     try {
         const scope = await hrScopeSet(req);
-        const rows = (await MobAttSheetRow.findAll({ where: { id: { [Op.in]: ids }, postedAt: null } }))
-            .filter((r) => !scope || scope.has(r.empNo));
+        const rows = (await MobAttSheetRow.findAll({ where: { id: { [Op.in]: ids } } }))
+            .filter((r) => (!r.postedAt || needsRepost(r)) && (!scope || scope.has(r.empNo)));
         if (!rows.length) return res.status(400).json({ success: false, message: "None of the selected rows are pending" });
 
         const emps = await loadErpEmployees({ fresh: true });
@@ -715,16 +729,20 @@ router.post("/hr/sheet/confirm", HR_CONFIRM, async (req, res) => {
             const shiftNo = shiftByComp[compNo]?.[r.empNo];
             const schedule = shiftNo != null ? progByComp[compNo]?.[String(shiftNo)] : undefined;
             try {
+                const repost = !!r.postedAt;
                 const book = await postDayToErp({
                     compNo, empNo: r.empNo, workDate: r.workDate,
                     inTime: r.inTime, outTime: r.outTime, shiftNo, schedule,
+                    staleTimes: repost ? [r.postedInTime, r.postedOutTime] : [],
                 });
                 await r.update({
                     compNo,
                     postedAt: new Date(),
                     postedByUserId: req.user.userId,
-                    postedAsNewRow: book.postedAsNewRow,
-                    postedShiftFields: book.postedShiftFields,
+                    // A re-post finds the summary row the first post made; undo
+                    // must still know we created it.
+                    postedAsNewRow: repost ? r.postedAsNewRow : book.postedAsNewRow,
+                    postedShiftFields: repost ? (r.postedShiftFields || book.postedShiftFields) : book.postedShiftFields,
                     postedInTime: r.inTime,
                     postedOutTime: r.outTime,
                 });
