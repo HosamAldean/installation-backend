@@ -13,8 +13,10 @@
 //      OpenCV's suggested "same person" line is 0.363 -- ours is set from
 //      our own data during silent mode).
 //
-// Model files are not in git (39 MB): they live in FACE_MODELS_DIR, default
-// <backend>/face-models, copied to the server next to the code. onnxruntime
+// Model files (and, on the Windows app server, the VC++ runtime DLLs
+// vcruntime140, vcruntime140_1, msvcp140, msvcp140_1, msvcp140_atomic_wait)
+// are not in git: they live in FACE_MODELS_DIR, default <backend>/face-models,
+// copied to the server next to the code. onnxruntime
 // and sharp are loaded lazily, so the backend still starts without them.
 import fs from "fs";
 import path from "path";
@@ -44,6 +46,12 @@ export function faceModelsPresent() {
 async function engine() {
     if (!enginePromise) {
         enginePromise = (async () => {
+            // Windows: the Visual C++ runtime DLLs onnxruntime needs (vcruntime140*,
+            // msvcp140*) sit next to the models -- the app server has no VC++
+            // redistributable installed (app-local copy, 2026-12-14).
+            if (process.platform === "win32" && !String(process.env.PATH).includes(MODELS_DIR)) {
+                process.env.PATH = `${MODELS_DIR};${process.env.PATH}`;
+            }
             const ort = await import("onnxruntime-node");
             const sharp = (await import("sharp")).default;
             const opts = { logSeverityLevel: 3, intraOpNumThreads: 2 };
