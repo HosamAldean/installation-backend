@@ -44,3 +44,6 @@ private-uploads/
 
 # Deploy tool run logs (deploy/Deploy-Petra.ps1)
 deploy/logs/
+
+# Face-match ONNX models (copied to the server separately, see utils/faceMatch.js)
+face-models/

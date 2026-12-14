@@ -116,3 +116,46 @@ export const MobAttSheetRow = sequelizeUtf8.define('MobAttSheetRow', {
     timestamps: true,
     indexes: [{ unique: true, fields: ['empNo', 'workDate'] }, { fields: ['workDate'] }],
 });
+
+// ---- Face match (silent mode from 2026-12-14, utils/faceMatch.js) --------
+// Face code (SFace, 128 float32 = 512 bytes) and checks for one selfie.
+// Computed in the background after the punch is stored; never blocks it.
+// status: ok | no_face | dark | multi (more than one face; the largest is
+// used) | error.
+export const MobAttFaceScore = sequelizeUtf8.define('MobAttFaceScore', {
+    punchId: { type: DataTypes.BIGINT, primaryKey: true },
+    empNo: { type: DataTypes.INTEGER, allowNull: false },
+    status: { type: DataTypes.STRING(12), allowNull: false },
+    detScore: { type: DataTypes.FLOAT, allowNull: true },    // face detector confidence 0..1
+    faceCount: { type: DataTypes.INTEGER, allowNull: true },
+    faceSizePx: { type: DataTypes.INTEGER, allowNull: true }, // face box width in the photo
+    brightness: { type: DataTypes.FLOAT, allowNull: true },   // mean 0..255
+    embedding: { type: DataTypes.BLOB, allowNull: true },
+    selfieHash: { type: DataTypes.STRING(64), allowNull: true },
+    // Against the employee's own reference (MobAttFaceRefs).
+    refScore: { type: DataTypes.FLOAT, allowNull: true },     // cosine similarity
+    // Best match among every OTHER employee's reference: catches A's face
+    // on B's punch even when B's reference is poor.
+    bestOtherEmpNo: { type: DataTypes.INTEGER, allowNull: true },
+    bestOtherScore: { type: DataTypes.FLOAT, allowNull: true },
+    modelVersion: { type: DataTypes.STRING(40), allowNull: true },
+}, {
+    tableName: 'MobAttFaceScores',
+    timestamps: true,
+    indexes: [{ fields: ['empNo'] }, { fields: ['selfieHash'] }],
+});
+
+// One reference face per employee. source 'auto' = picked by the server
+// (the selfie most like the employee's other selfies, for calibration);
+// 'hr' = chosen by HR -- auto never replaces an HR choice.
+export const MobAttFaceRef = sequelizeUtf8.define('MobAttFaceRef', {
+    empNo: { type: DataTypes.INTEGER, primaryKey: true },
+    punchId: { type: DataTypes.BIGINT, allowNull: true },
+    embedding: { type: DataTypes.BLOB, allowNull: false },
+    source: { type: DataTypes.STRING(8), allowNull: false, defaultValue: 'auto' },
+    chosenByUserId: { type: DataTypes.INTEGER, allowNull: true },
+    modelVersion: { type: DataTypes.STRING(40), allowNull: true },
+}, {
+    tableName: 'MobAttFaceRefs',
+    timestamps: true,
+});
