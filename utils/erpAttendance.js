@@ -142,6 +142,8 @@ export async function deleteReadDataPunch(pool, { compNo, empNo, workDate, time,
         .query(`DELETE FROM [DB].[dbo].[TA_ReadData] WHERE CompNo=@compNo AND EmpNo=@empNo AND Day_Date=@workDate AND Day_Time=@time${onlyMobile ? " AND UserID=@userId" : ""}`);
 }
 
+// The ERP itself stores a missing IN or OUT as "00:00" (with a NULL *DT).
+const ERP_NO_TIME = "00:00";
 const SUMMARY_FIELDS = ["Emp_IN", "Emp_Out", "Emp_INDT", "Emp_OutDT", "VacType", "Vacation", "Absence", "DayOff", "Reject"];
 const SHIFT_FIELDS = ["ShiftNo", "Prog_IN", "Prog_Out", "ShiftHrs", "Daily_Prog"];
 
@@ -169,8 +171,8 @@ export async function postDayToErp({ compNo, empNo, workDate, inTime, outTime, s
 
         const request = pool.request()
             .input("compNo", compNo).input("sDate", workDate).input("empNo", empNo)
-            .input("Emp_IN", to12hPadded(inTime))
-            .input("Emp_Out", to12hPadded(outTime))
+            .input("Emp_IN", inTime ? to12hPadded(inTime) : ERP_NO_TIME)
+            .input("Emp_Out", outTime ? to12hPadded(outTime) : ERP_NO_TIME)
             .input("Emp_INDT", inTime ? `${workDate}T${inTime}:00` : null)
             .input("Emp_OutDT", outTime ? `${workDate}T${outTime}:00` : null)
             .input("VacType", null).input("Vacation", false).input("Absence", false).input("DayOff", false).input("Reject", false)

@@ -1,7 +1,8 @@
 // backend/utils/faceMatchJobs.js
-// Background face-match work for check-in selfies (SILENT MODE, 2026-12-14):
-// scores are stored in MobAttFaceScores but nothing is shown to HR and no
-// punch is ever blocked. See utils/faceMatch.js for the engine.
+// Background face-match work for check-in selfies (2026-12-14). Scores are
+// stored in MobAttFaceScores; since 2026-12-15 HR sees them as flags on the
+// daily sheet (faceFlag below). No punch is ever blocked. See
+// utils/faceMatch.js for the engine.
 //
 //   sweep()        every minute: analyse selfies that have no score yet
 //                  (new punches and the one-time backfill), oldest first.
@@ -121,11 +122,49 @@ export async function rescoreAll() {
     }
 }
 
+// ---- Flags for HR (2026-12-15) ------------------------------------------
+// Calibrated on the first 286 selfies: same person typically 0.79, two
+// different employees 0.17, the closest different pair ever seen 0.53.
+//   red     the face matches ANOTHER employee's reference this well: a likely
+//           buddy punch (first real case: 0.92 on 15 Dec).
+//   orange  weak match with the employee's own reference: usually a bad
+//           photo (backlight, looking down), so HR looks, nothing more.
+//   gray    no usable face: black photo, no face found, or it failed.
+export const FACE_RED_OTHER = 0.70;
+export const FACE_ORANGE_OWN = 0.50;
+
+export function faceFlag(s) {
+    if (!s) return null;
+    if (s.status === "dark" || s.status === "no_face" || s.status === "error") return { level: "gray", reason: s.status };
+    if (s.bestOtherScore != null && s.bestOtherScore >= FACE_RED_OTHER) return { level: "red", reason: "other" };
+    if (s.refScore != null && s.refScore < FACE_ORANGE_OWN) return { level: "orange", reason: "low" };
+    if (s.refScore == null) return { level: "none", reason: "no_ref" };
+    return { level: "green", reason: s.status === "multi" ? "multi" : "ok" };
+}
+
+// HR picks an employee's reference photo (it is never replaced automatically
+// after that), or clears it to go back to the automatic pick.
+export async function setHrRef(empNo, punchId, userId) {
+    const s = await MobAttFaceScore.findByPk(punchId, { raw: true });
+    if (!s || Number(s.empNo) !== Number(empNo)) throw Object.assign(new Error("That photo is not this employee's"), { status: 400 });
+    if (!s.embedding) throw Object.assign(new Error("No usable face in that photo"), { status: 400 });
+    await MobAttFaceRef.upsert({
+        empNo: Number(empNo), punchId, embedding: s.embedding, source: "hr",
+        chosenByUserId: userId ?? null, modelVersion: s.modelVersion || FACE_MODEL_VERSION,
+    });
+    await rescoreAll();
+}
+
+export async function clearHrRef(empNo) {
+    await MobAttFaceRef.destroy({ where: { empNo: Number(empNo) } });
+    await pickAutoRefs();
+}
+
 export function startFaceMatch() {
     if (process.env.FACE_MATCH === "off") return console.log("face-match: off (FACE_MATCH=off)");
     if (!faceModelsPresent()) return console.log("face-match: model files missing, not started");
     const tick = () => sweep().catch((err) => console.error("face-match sweep:", err.message));
     setTimeout(tick, 30 * 1000);
     setInterval(tick, SWEEP_EVERY_MS);
-    console.log("face-match: silent mode, sweeping every minute");
+    console.log("face-match: sweeping every minute");
 }

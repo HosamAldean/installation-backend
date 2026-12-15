@@ -25,7 +25,9 @@ import { requirePermission, blockGmWrites } from "../middleware/permissions.js";
 import { PERMISSIONS } from "../constants/permissions.js";
 import {
     MobAttLocation, MobAttEmployee, MobAttEmployeeLocation, MobAttPunch, MobAttSheetRow,
+    MobAttFaceScore, MobAttFaceRef,
 } from "../models/MobileAttendance.js";
+import { faceFlag, setHrRef, clearHrRef } from "../utils/faceMatchJobs.js";
 import {
     loadErpEmployees, getErpEmployee, searchErpEmployees,
     resolveShiftAssignments, getDailyPrograms, postDayToErp, undoDayInErp,
@@ -573,7 +575,7 @@ router.get("/hr/punches/:id/selfie", async (req, res) => {
 });
 
 // ---- Daily sheet ---------------------------------------------------------
-// GET /hr/sheet?posted=no|yes|all&dateFrom&dateTo&search
+// GET /hr/sheet?posted=no|yes|all&dateFrom&dateTo&search&face=flagged
 router.get("/hr/sheet", async (req, res) => {
     try {
         const where = {};
@@ -617,14 +619,48 @@ router.get("/hr/sheet", async (req, res) => {
             };
         };
 
+        // Face check (2026-12-15): every accepted punch of the day is scored;
+        // the row shows the worst one, plus the in/out selfie flags.
+        const scoreRows = punchRows.length ? await MobAttFaceScore.findAll({
+            where: { punchId: { [Op.in]: punchRows.map((p) => p.id) } },
+            attributes: ["punchId", "status", "refScore", "bestOtherEmpNo", "bestOtherScore"], raw: true,
+        }) : [];
+        const scoreOf = Object.fromEntries(scoreRows.map((x) => [String(x.punchId), x]));
+        const refEmpNos = [...new Set([...rows.map((r) => r.empNo), ...scoreRows.map((x) => x.bestOtherEmpNo).filter(Boolean)])];
+        const refOf = Object.fromEntries((refEmpNos.length ? await MobAttFaceRef.findAll({
+            where: { empNo: { [Op.in]: refEmpNos } }, attributes: ["empNo", "punchId", "source"], raw: true,
+        }) : []).map((x) => [String(x.empNo), x]));
+        const RANK = { red: 4, orange: 3, gray: 2, none: 1, green: 0 };
+        const faceOf = (empNo, list = []) => {
+            let worst = null;
+            for (const p of list) {
+                const sc = scoreOf[String(p.id)];
+                const f = faceFlag(sc);
+                if (!f || (worst && RANK[f.level] <= RANK[worst.level])) continue;
+                const other = f.level === "red" ? sc.bestOtherEmpNo : null;
+                worst = {
+                    ...f, punchId: p.id, type: p.type, time: p.time,
+                    refScore: sc.refScore, otherScore: sc.bestOtherScore,
+                    refPunchId: refOf[String(empNo)]?.punchId ?? null,
+                    refSource: refOf[String(empNo)]?.source ?? null,
+                    otherEmpNo: other,
+                    otherEmployee: other ? employeeJson(emps.get(other)) : null,
+                    otherRefPunchId: other ? refOf[String(other)]?.punchId ?? null : null,
+                };
+            }
+            return worst;
+        };
+        const levelOf = (id) => (id ? faceFlag(scoreOf[String(id)])?.level ?? null : null);
+
         const locIds = [...new Set(rows.flatMap((r) => [r.inLocationId, r.outLocationId]).filter(Boolean))];
         const locs = locIds.length ? await MobAttLocation.findAll({ where: { id: { [Op.in]: locIds } } }) : [];
         const locName = Object.fromEntries(locs.map((l) => [l.id, l.name]));
         const userNames = await resolveUserNames(rows.map((r) => r.postedByUserId).filter(Boolean));
 
-        res.json({
-            success: true,
-            items: rows.map((r) => ({
+        const items = rows.map((r) => {
+            const list = punchesByKey[`${r.empNo}|${r.workDate}`];
+            const sel = selfiesOf(list);
+            return {
                 id: r.id, empNo: r.empNo, compNo: r.compNo, workDate: r.workDate,
                 inTime: r.inTime, outTime: r.outTime,
                 inLocation: r.inLocationId ? locName[r.inLocationId] || null : null,
@@ -635,13 +671,80 @@ router.get("/hr/sheet", async (req, res) => {
                 postedInTime: r.postedInTime, postedOutTime: r.postedOutTime,
                 postedBy: r.postedByUserId ? (userNames[r.postedByUserId]?.name || null) : null,
                 punches: (punchesByKey[`${r.empNo}|${r.workDate}`] || []).map(({ type, time }) => ({ type, time })),
-                ...selfiesOf(punchesByKey[`${r.empNo}|${r.workDate}`]),
+                ...sel,
+                inFace: levelOf(sel.inPunchId),
+                outFace: levelOf(sel.outPunchId),
+                face: faceOf(r.empNo, list),
                 employee: employeeJson(emps.get(r.empNo)),
-            })),
+            };
         });
+        const flagged = (i) => ["red", "orange", "gray"].includes(i.face?.level);
+        res.json({ success: true, items: req.query.face === "flagged" ? items.filter(flagged) : items });
     } catch (err) {
         console.error("❌ MOBILE ATTENDANCE SHEET ERROR:", err);
         res.status(500).json({ success: false, message: "Failed to load the sheet" });
+    }
+});
+
+// ---- Face reference photo (2026-12-15) ------------------------------------
+// GET /hr/face/:empNo -- the current reference and recent usable selfies.
+router.get("/hr/face/:empNo", async (req, res) => {
+    try {
+        const empNo = intOrNull(req.params.empNo);
+        if (!empNo) return res.status(400).json({ success: false, message: "Bad employee number" });
+        if (!(await assertInScope(req, res, empNo))) return;
+        const ref = await MobAttFaceRef.findByPk(empNo, { attributes: ["punchId", "source", "chosenByUserId", "updatedAt"], raw: true });
+        const scores = await MobAttFaceScore.findAll({
+            where: { empNo, embedding: { [Op.ne]: null } },
+            attributes: ["punchId", "status", "refScore"], order: [["punchId", "DESC"]], limit: 40, raw: true,
+        });
+        const punches = scores.length ? await MobAttPunch.findAll({
+            where: { id: { [Op.in]: scores.map((x) => x.punchId) } },
+            attributes: ["id", "workDate", "localTime", "punchType"], raw: true,
+        }) : [];
+        const pOf = Object.fromEntries(punches.map((p) => [String(p.id), p]));
+        const names = ref?.chosenByUserId ? await resolveUserNames([ref.chosenByUserId]) : {};
+        res.json({
+            success: true,
+            ref: ref ? { punchId: ref.punchId, source: ref.source, chosenBy: names[ref.chosenByUserId]?.name || null, at: ref.updatedAt } : null,
+            photos: scores.filter((x) => pOf[String(x.punchId)]).map((x) => {
+                const p = pOf[String(x.punchId)];
+                return { punchId: x.punchId, workDate: p.workDate, time: p.localTime, type: p.punchType, status: x.status, refScore: x.refScore };
+            }),
+        });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE FACE REF ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load the reference photo" });
+    }
+});
+
+// PUT /hr/face/:empNo/ref { punchId } -- HR chooses the reference photo.
+router.put("/hr/face/:empNo/ref", HR_CONFIRM, async (req, res) => {
+    try {
+        const empNo = intOrNull(req.params.empNo);
+        const punchId = intOrNull(req.body.punchId);
+        if (!empNo || !punchId) return res.status(400).json({ success: false, message: "Employee and photo are required" });
+        if (!(await assertInScope(req, res, empNo))) return;
+        await setHrRef(empNo, punchId, req.user.userId);
+        res.json({ success: true });
+    } catch (err) {
+        if (err.status === 400) return res.status(400).json({ success: false, message: err.message });
+        console.error("❌ MOBILE ATTENDANCE FACE REF SET ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to set the reference photo" });
+    }
+});
+
+// DELETE /hr/face/:empNo/ref -- back to the automatic pick.
+router.delete("/hr/face/:empNo/ref", HR_CONFIRM, async (req, res) => {
+    try {
+        const empNo = intOrNull(req.params.empNo);
+        if (!empNo) return res.status(400).json({ success: false, message: "Bad employee number" });
+        if (!(await assertInScope(req, res, empNo))) return;
+        await clearHrRef(empNo);
+        res.json({ success: true });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE FACE REF CLEAR ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to reset the reference photo" });
     }
 });
 
@@ -695,7 +798,7 @@ router.post("/hr/sheet/:id/reset", async (req, res) => {
 });
 
 // POST /hr/sheet/confirm -- write the selected unposted rows into the ERP.
-// Body: { ids: number[] }. Rows with no IN time, no company or an employee
+// Body: { ids: number[] }. Rows with no times at all, no company or an employee
 // missing from the ERP are skipped and reported back.
 router.post("/hr/sheet/confirm", HR_CONFIRM, async (req, res) => {
     const ids = Array.isArray(req.body.ids) ? req.body.ids.map(intOrNull).filter(Boolean) : [];
@@ -725,7 +828,9 @@ router.post("/hr/sheet/confirm", HR_CONFIRM, async (req, res) => {
             const emp = emps.get(r.empNo);
             const compNo = emp?.compNo ?? r.compNo;
             if (!emp || compNo == null) { skipped.push({ id: r.id, reason: "employee_not_in_erp" }); continue; }
-            if (!r.inTime) { skipped.push({ id: r.id, reason: "no_in_time" }); continue; }
+            // A day with only an IN or only an OUT is posted as it is (HR's call);
+            // the missing side goes in as the ERP's own "00:00".
+            if (!r.inTime && !r.outTime) { skipped.push({ id: r.id, reason: "no_times" }); continue; }
             const shiftNo = shiftByComp[compNo]?.[r.empNo];
             const schedule = shiftNo != null ? progByComp[compNo]?.[String(shiftNo)] : undefined;
             try {
