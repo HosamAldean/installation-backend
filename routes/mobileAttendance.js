@@ -104,6 +104,13 @@ const OUT_FROM_HOUR = 11;
 // The age allows for the time on the selfie camera after the location check.
 const MAX_LOCATION_AGE_S = 120;
 const SAME_POINT_LOOKBACK_DAYS = 30;
+// The same-point rule only applies to GPS-quality readings (2026-12-16). A
+// network (Wi-Fi / cell) location -- Android reports accuracy 100 m for it --
+// is the SAME fixed point every time near the same access point (one point
+// was used by 30+ different employees), so it rejected honest second
+// check-ins as "old location" (27 rejects in 3 days). A replayed GPS fix
+// keeps its original, good accuracy and is still caught.
+const SAME_POINT_MAX_ACCURACY_M = 50;
 function punchTypeFor(localTime) {
     return Number(String(localTime).slice(0, 2)) < OUT_FROM_HOUR ? "IN" : "OUT";
 }
@@ -289,7 +296,7 @@ router.post("/punch", authenticateToken, uploadSelfie, async (req, res) => {
 
         // Same exact point as an earlier punch = a reused saved location.
         let samePoint = null;
-        if (hasCoords) {
+        if (hasCoords && accuracyM != null && accuracyM < SAME_POINT_MAX_ACCURACY_M) {
             samePoint = await MobAttPunch.findOne({
                 where: {
                     empNo, lat: lat.toFixed(7), lng: lng.toFixed(7),
