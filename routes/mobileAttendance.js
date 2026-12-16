@@ -213,7 +213,7 @@ router.get("/me", authenticateToken, async (req, res) => {
             enabled: !!setup?.isActive && locations.length > 0,
             reason: !setup?.isActive ? "not_enabled" : locations.length === 0 ? "no_location" : null,
             locations: locations.map(locationJson),
-            rules: { maxAccuracyM: MAX_ACCURACY_M, selfieRequired: true },
+            rules: { maxAccuracyM: MAX_ACCURACY_M, selfieRequired: true, allowBackCamera: !!setup?.allowBackCamera },
             today,
             nextType: punchTypeFor(ammanNow().localTime),
             punches: punches.map((p) => ({
@@ -303,6 +303,7 @@ router.post("/punch", authenticateToken, uploadSelfie, async (req, res) => {
         if (!setup?.isActive) rejectReason = "not_enabled";
         else if (!locations.length) rejectReason = "no_location";
         else if (!req.file) rejectReason = "no_selfie";
+        else if (camera === "back" && !setup.allowBackCamera) rejectReason = "back_camera_off";
         else if (!hasCoords) rejectReason = "no_gps";
         else if (mocked) rejectReason = "mocked";
         else if (source === "web" && !hasAltitude) rejectReason = "not_gps";
@@ -470,6 +471,7 @@ router.get("/hr/employees", async (req, res) => {
                 empNo: r.empNo,
                 isActive: r.isActive,
                 allCompanySites: r.allCompanySites,
+                allowBackCamera: r.allowBackCamera,
                 notes: r.notes,
                 locationIds: links.filter((l) => l.empNo === r.empNo).map((l) => l.locationId),
                 employee: employeeJson(emps.get(r.empNo)),
@@ -482,7 +484,7 @@ router.get("/hr/employees", async (req, res) => {
 });
 
 // PUT /hr/employees/:empNo -- create or update one employee's setup.
-// Body: { isActive, allCompanySites, locationIds: number[], notes }
+// Body: { isActive, allCompanySites, allowBackCamera, locationIds: number[], notes }
 router.put("/hr/employees/:empNo", async (req, res) => {
     const empNo = intOrNull(req.params.empNo);
     if (!empNo) return res.status(400).json({ success: false, message: "Bad employee number" });
@@ -498,6 +500,7 @@ router.put("/hr/employees/:empNo", async (req, res) => {
         const values = {
             isActive: req.body.isActive !== false,
             allCompanySites: !!req.body.allCompanySites,
+            allowBackCamera: !!req.body.allowBackCamera,
             notes: req.body.notes ? String(req.body.notes).slice(0, 255) : null,
         };
         const [row, created] = await MobAttEmployee.findOrCreate({ where: { empNo }, defaults: { ...values, createdByUserId: req.user.userId } });

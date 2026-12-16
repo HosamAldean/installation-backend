@@ -40,6 +40,9 @@ export const MobAttEmployee = sequelizeUtf8.define('MobAttEmployee', {
     empNo: { type: DataTypes.INTEGER, allowNull: false },
     isActive: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
     allCompanySites: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+    // HR lets this employee take the check-in photo with the back camera
+    // (2026-12-16); off by default.
+    allowBackCamera: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
     notes: { type: DataTypes.STRING(255), allowNull: true },
     createdByUserId: { type: DataTypes.INTEGER, allowNull: true },
 }, {
@@ -77,7 +80,7 @@ export const MobAttPunch = sequelizeUtf8.define('MobAttPunch', {
     distanceM: { type: DataTypes.INTEGER, allowNull: true },
     status: { type: DataTypes.ENUM('accepted', 'rejected'), allowNull: false },
     // not_enabled | no_location | outside | low_accuracy | mocked |
-    // no_selfie | too_soon
+    // no_selfie | too_soon | not_gps | stale_location | back_camera_off
     rejectReason: { type: DataTypes.STRING(30), allowNull: true },
     selfieFile: { type: DataTypes.STRING(120), allowNull: true },
     deviceInfo: { type: DataTypes.STRING(160), allowNull: true },
