@@ -81,6 +81,9 @@ export const MobAttPunch = sequelizeUtf8.define('MobAttPunch', {
     rejectReason: { type: DataTypes.STRING(30), allowNull: true },
     selfieFile: { type: DataTypes.STRING(120), allowNull: true },
     deviceInfo: { type: DataTypes.STRING(160), allowNull: true },
+    // Which camera took the selfie: 'front' | 'back' (2026-12-16; null for
+    // older punches and app versions before 1.0.15 -- those were front only).
+    camera: { type: DataTypes.STRING(8), allowNull: true },
     // True when the day's sheet row was already confirmed into the ERP when
     // this punch came in -- it is stored but does not change the sheet.
     afterPosting: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },

@@ -256,6 +256,9 @@ router.post("/punch", authenticateToken, uploadSelfie, async (req, res) => {
             ? Math.round(locationAgeRaw) : null;
         const rawDevice = req.body.deviceInfo ? String(req.body.deviceInfo) : "";
         const deviceInfo = (source === "web" ? `[web] ${rawDevice}` : rawDevice).slice(0, 160) || null;
+        // Back camera allowed since 2026-12-16; HR sees a "Back camera" label.
+        const camRaw = String(req.body.camera || "").toLowerCase();
+        const camera = camRaw === "back" || camRaw === "front" ? camRaw : null;
 
         const now = new Date();
         const { workDate, localTime } = ammanNow(now);
@@ -324,6 +327,7 @@ router.post("/punch", authenticateToken, uploadSelfie, async (req, res) => {
             rejectReason,
             selfieFile: req.file ? path.basename(req.file.path) : null,
             deviceInfo,
+            camera,
         });
 
         if (!rejectReason) {
@@ -550,6 +554,7 @@ router.get("/hr/punches", async (req, res) => {
                 hasSelfie: !!p.selfieFile,
                 afterPosting: p.afterPosting,
                 deviceInfo: p.deviceInfo,
+                camera: p.camera,
                 employee: employeeJson(emps.get(p.empNo)),
             })),
         });
@@ -602,11 +607,11 @@ router.get("/hr/sheet", async (req, res) => {
         // Punch counts per row so HR sees how many readings fed it.
         const punchRows = rows.length ? await MobAttPunch.findAll({
             where: { status: "accepted", [Op.or]: rows.map((r) => ({ empNo: r.empNo, workDate: r.workDate })) },
-            attributes: ["id", "empNo", "workDate", "punchType", "localTime", "selfieFile"],
+            attributes: ["id", "empNo", "workDate", "punchType", "localTime", "selfieFile", "camera"],
             order: [["punchedAt", "ASC"]],
         }) : [];
         const punchesByKey = {};
-        for (const p of punchRows) (punchesByKey[`${p.empNo}|${p.workDate}`] ||= []).push({ id: p.id, type: p.punchType, time: p.localTime, hasSelfie: !!p.selfieFile });
+        for (const p of punchRows) (punchesByKey[`${p.empNo}|${p.workDate}`] ||= []).push({ id: p.id, type: p.punchType, time: p.localTime, hasSelfie: !!p.selfieFile, camera: p.camera });
         // Selfies for the sheet row (2026-12-13): the first IN and the last OUT
         // punch of the day -- the same punches refreshSheetRow takes times from.
         const selfiesOf = (list = []) => {
@@ -670,7 +675,9 @@ router.get("/hr/sheet", async (req, res) => {
                 needsRepost: needsRepost(r),
                 postedInTime: r.postedInTime, postedOutTime: r.postedOutTime,
                 postedBy: r.postedByUserId ? (userNames[r.postedByUserId]?.name || null) : null,
-                punches: (punchesByKey[`${r.empNo}|${r.workDate}`] || []).map(({ type, time }) => ({ type, time })),
+                punches: (punchesByKey[`${r.empNo}|${r.workDate}`] || []).map(({ type, time, camera }) => ({ type, time, camera })),
+                // Any accepted punch of the day taken with the back camera.
+                backCamera: (list || []).some((p) => p.camera === "back"),
                 ...sel,
                 inFace: levelOf(sel.inPunchId),
                 outFace: levelOf(sel.outPunchId),
@@ -678,7 +685,7 @@ router.get("/hr/sheet", async (req, res) => {
                 employee: employeeJson(emps.get(r.empNo)),
             };
         });
-        const flagged = (i) => ["red", "orange", "gray"].includes(i.face?.level);
+        const flagged = (i) => i.backCamera || ["red", "orange", "gray"].includes(i.face?.level);
         res.json({ success: true, items: req.query.face === "flagged" ? items.filter(flagged) : items });
     } catch (err) {
         console.error("❌ MOBILE ATTENDANCE SHEET ERROR:", err);
