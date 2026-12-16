@@ -19,6 +19,9 @@
   services that are not running -- for the IT Servers & Backups page.
   Also installed programs (machine-wide Uninstall entries) for the IT
   software page.
+  Since 2026-12-16 also: Remote Desktop logon/logoff/disconnect/reconnect
+  events of the last 3 days (with the connecting address) for the IT VPN
+  usage report.
 
   The report itself is READ-ONLY on the PC: CIM queries and registry reads;
   it never activates or removes anything. Since 2026-11-26 (Software Library
@@ -480,6 +483,28 @@ try {
         }
     }
 
+    # Remote Desktop sessions (read-only, last 3 days) for the IT VPN usage
+    # report (2026-12-16): logon 21, logoff 23, disconnect 24, reconnect 25
+    # from TerminalServices-LocalSessionManager. Console logons (source
+    # LOCAL) are skipped; the app links the source address to a VPN session.
+    $rdp = @()
+    try {
+        $rdpEv = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational';
+                Id = 21, 23, 24, 25; StartTime = (Get-Date).AddDays(-3) } -MaxEvents 400 -ErrorAction SilentlyContinue)
+        foreach ($ev in $rdpEv) {
+            $ud = ([xml]$ev.ToXml()).Event.UserData.EventXML
+            $src = "$($ud.Address)".Trim()
+            if ($ev.Id -ne 23 -and ($src -eq '' -or $src -eq 'LOCAL')) { continue }
+            $rdp += [ordered]@{
+                at        = Iso $ev.TimeCreated
+                id        = $ev.Id
+                sessionId = "$($ud.SessionID)"
+                user      = "$($ud.User)"
+                source    = if ($src -and $src -ne 'LOCAL') { $src } else { $null }
+            }
+        }
+    } catch { }
+
     $body = [ordered]@{
         computerName    = $env:COMPUTERNAME
         # Tells the app this script runs queued installs (older copies don't).
@@ -528,6 +553,7 @@ try {
         win11           = $win11
         server          = $server
         software        = @($software)
+        rdp             = @($rdp)
     }
     if ($server) { $server.clientTimeUtc = (Get-Date).ToUniversalTime().ToString('o') }
     $json = $body | ConvertTo-Json -Depth 6 -Compress

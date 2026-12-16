@@ -22,6 +22,7 @@ import {
 import { buildDeviceList, loadSnapshots, normalizeMac, summarizeHealth, isActiveDevice } from "../services/networkInventory.js";
 import { buildOps, refreshCerts } from "../services/itOps.js";
 import { recordJobResult, takeJobsForPc } from "../services/softwareDeploy.js";
+import { saveRdpEvents } from "../services/vpnUsage.js";
 
 const router = express.Router();
 
@@ -490,6 +491,11 @@ router.post("/report", async (req, res) => {
             } : null,
         };
         await saveSnapshot(key, data);
+        // Remote Desktop logons for the VPN usage report (script 2026-12-16+).
+        // A failure here must never fail the report.
+        if (Array.isArray(b.rdp) && b.rdp.length) {
+            try { await saveRdpEvents(name.toUpperCase(), b.rdp); } catch (e) { console.error("❌ RDP events for PC failed:", e.message); }
+        }
         alertHealthChange(name.toUpperCase(), prevData,
             prev?.fetchedAt ? new Date(prev.fetchedAt).toISOString() : null, data);
         // Software Library phase 2: installs queued for this PC -- only to a

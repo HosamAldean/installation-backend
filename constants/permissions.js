@@ -244,6 +244,9 @@ export const PERMISSIONS = Object.freeze({
     // MeshCentral). Separate on purpose -- seeing the device list must not
     // imply being able to connect to the devices.
     IT_REMOTE: 'it.remote',
+    // VPN usage report (routes/vpnReport.js, 2026-12-16): who used the
+    // company VPN, how long, and which office PC over Remote Desktop.
+    IT_VPN_REPORT: 'it.vpn_report',
 });
 
 // Every role that can be granted a permission. `admin` is deliberately
@@ -490,6 +493,7 @@ export const PERMISSION_GROUPS = [
             { key: PERMISSIONS.IT_SOFTWARE, labelKey: 'itSoftware' },
             { key: PERMISSIONS.IT_SOFTWARE_DEPLOY, labelKey: 'itSoftwareDeploy' },
             { key: PERMISSIONS.IT_REMOTE, labelKey: 'itRemote' },
+            { key: PERMISSIONS.IT_VPN_REPORT, labelKey: 'itVpnReport' },
         ],
     },
 ];
