@@ -1,10 +1,11 @@
 // ------------------------------------------------------
 // backend/scripts/create-vpn-usage-tables.js
 // ------------------------------------------------------
-// Creates the 3 app-owned tables behind the IT VPN usage report
-// (routes/vpnReport.js): VpnSessions, VpnTunnelEvents and PcRdpEvents. .sync() =
+// Creates the 4 app-owned tables behind the IT VPN usage report
+// (routes/vpnReport.js): VpnSessions, VpnTunnelEvents, PcRdpEvents and
+// VpnReportViewers. .sync() =
 // create-if-missing, never alters or drops; safe to re-run.
-import { VpnSession, VpnTunnelEvent, PcRdpEvent } from "../models/VpnUsage.js";
+import { VpnSession, VpnTunnelEvent, PcRdpEvent, VpnReportViewer } from "../models/VpnUsage.js";
 
 const run = async () => {
     try {
@@ -14,6 +15,8 @@ const run = async () => {
         console.log("✅ VpnTunnelEvents ready");
         await PcRdpEvent.sync();
         console.log("✅ PcRdpEvents ready");
+        await VpnReportViewer.sync();
+        console.log("✅ VpnReportViewers ready");
         process.exit(0);
     } catch (err) {
         console.error("❌ Failed to create VPN usage tables:", err);

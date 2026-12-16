@@ -71,6 +71,20 @@ export const VpnTunnelEvent = sequelize2.define('VpnTunnelEvent', {
     ],
 });
 
+// Who sees which VPN users on the report (2026-12-16). One row per viewer
+// (InsUser.userId). mode 'all' = every VPN user, 'list' = only the logins in
+// `logins` (JSON array). A viewer without a row sees everyone; admin always
+// does. Edited by admin on the page's "Who sees what" tab.
+export const VpnReportViewer = sequelize2.define('VpnReportViewer', {
+    userId: { type: DataTypes.INTEGER, primaryKey: true },
+    mode: { type: DataTypes.STRING(8), allowNull: false, defaultValue: 'all' },
+    logins: { type: DataTypes.TEXT, allowNull: true },
+    updatedByUserId: { type: DataTypes.INTEGER, allowNull: true },
+}, {
+    tableName: 'VpnReportViewers',
+    timestamps: true,
+});
+
 export const PcRdpEvent = sequelize2.define('PcRdpEvent', {
     id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
     pc: { type: DataTypes.STRING(40), allowNull: false },

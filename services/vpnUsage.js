@@ -478,7 +478,9 @@ function rdpIntervals(events, now) {
     return out;
 }
 
-export async function buildVpnReport({ from, to, login }) {
+// allowedLogins: null = every VPN user; an array = only those (the viewer's
+// list on the "Who sees what" tab).
+export async function buildVpnReport({ from, to, login, allowedLogins = null }) {
     if (!DAY_RE.test(from) || !DAY_RE.test(to) || from > to) throw new Error('Bad date range');
     const rangeStart = ammanDayStart(from);
     const rangeEnd = new Date(ammanDayStart(to).getTime() + 24 * 60 * 60 * 1000);
@@ -493,6 +495,10 @@ export async function buildVpnReport({ from, to, login }) {
         ],
     };
     if (login) where.login = String(login).toLowerCase();
+    if (allowedLogins) {
+        const allowed = login ? allowedLogins.filter((l) => l === where.login) : allowedLogins;
+        where.login = allowed.length ? allowed : '__none__';
+    }
     const rows = await VpnSession.findAll({ where, raw: true });
 
     // Cisco Secure Client logs a new "connected" every time a session
@@ -754,17 +760,13 @@ export async function buildVpnReport({ from, to, login }) {
     }
     sessions.sort((a, b) => b.start.localeCompare(a.start));
 
-    const logins = await VpnSession.findAll({
-        attributes: ['login', 'clientName'],
-        group: ['login', 'clientName'],
-        raw: true,
-    });
+    const logins = await listVpnLogins(allowedLogins);
     const loginOptions = new Map();
     for (const l of logins) {
         if (!loginOptions.has(l.login) || l.clientName) loginOptions.set(l.login, displayName(l.clientName, l.login));
     }
 
-    const oldest = await VpnSession.min('connectedAt');
+    const oldest = await VpnSession.min('connectedAt', allowedLogins ? { where: { login: allowedLogins.length ? allowedLogins : '__none__' } } : {});
     return {
         from,
         to,
@@ -779,4 +781,25 @@ export async function buildVpnReport({ from, to, login }) {
         dataFrom: oldest ? new Date(oldest).toISOString() : null,
         poll: vpnPollStatus(),
     };
+}
+
+// Every VPN login seen (optionally only some), with Meraki's client names.
+export async function listVpnLogins(allowedLogins = null) {
+    const where = allowedLogins ? { login: allowedLogins.length ? allowedLogins : '__none__' } : {};
+    return VpnSession.findAll({
+        attributes: ['login', 'clientName'],
+        where,
+        group: ['login', 'clientName'],
+        raw: true,
+    });
+}
+
+// One entry per login: { login, name }, sorted by name.
+export async function vpnLoginOptions() {
+    const rows = await listVpnLogins();
+    const m = new Map();
+    for (const l of rows) {
+        if (!m.has(l.login) || /[-_ ]VPN$/i.test(String(l.clientName || ''))) m.set(l.login, displayName(l.clientName, l.login));
+    }
+    return [...m.entries()].map(([login, name]) => ({ login, name })).sort((a, b) => a.name.localeCompare(b.name));
 }
