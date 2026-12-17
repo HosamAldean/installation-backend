@@ -340,6 +340,28 @@ async function factoryPastDateError(empNo, kind, leaveType, fromDate) {
     return (await isInHrScope("hr_factory", empNo)) ? PAST_DATE_MESSAGE : null;
 }
 
+// Factory + Ittihad staff (hr_factory / hr_ittihad scope): a planned
+// full-day leave must be filed before 17:00 (Amman) on the day before it
+// starts -- per explicit direction 2026-12-17 (an employee filed a same-day
+// annual leave at 06:14). Leaves that can't be planned (sick, condolence,
+// work injury, maternity/paternity) and departures are exempt.
+const NOTICE_LEAVE_TYPES = new Set(["annual", "absence_by_request", "study", "hajj"]);
+const NOTICE_CUTOFF = "17:00";
+const NOTICE_MESSAGE = "يجب تقديم طلب الإجازة قبل الساعة 5:00 مساءً من اليوم السابق لبدايتها / A leave must be requested before 5:00 PM on the day before it starts";
+
+async function leaveNoticeError(empNo, kind, leaveType, fromDate, now = new Date()) {
+    if (kind !== "leave" || !NOTICE_LEAVE_TYPES.has(leaveType) || !fromDate) return null;
+    const start = new Date(`${String(fromDate).slice(0, 10)}T00:00:00Z`);
+    start.setUTCDate(start.getUTCDate() - 1);
+    const dayBefore = start.toISOString().slice(0, 10);
+    const today = now.toLocaleDateString("en-CA", { timeZone: "Asia/Amman" });
+    const clock = now.toLocaleTimeString("en-GB", { timeZone: "Asia/Amman", hour: "2-digit", minute: "2-digit", hour12: false });
+    if (today < dayBefore || (today === dayBefore && clock < NOTICE_CUTOFF)) return null;
+    if (await isInHrScope("hr_factory", empNo)) return NOTICE_MESSAGE;
+    if (await isInHrScope("hr_ittihad", empNo)) return NOTICE_MESSAGE;
+    return null;
+}
+
 // Real per-employee shift-start time for a given date, resolved the same
 // way the ERP's own attendance system does: PayEmp -> that day's assigned
 // program (TA_EmpTimeSheet.Daily_Prog) -> that program's scheduled clock-in
@@ -618,6 +640,10 @@ router.post("/leave-requests", authenticateToken, attachmentUpload.single("attac
     const pastDateError = await factoryPastDateError(empNo, kind, leaveType, fromDate);
     if (pastDateError) {
         return res.status(400).json({ success: false, message: pastDateError });
+    }
+    const noticeError = await leaveNoticeError(empNo, kind, leaveType, fromDate);
+    if (noticeError) {
+        return res.status(400).json({ success: false, message: noticeError });
     }
     try {
         const request = await HrLeaveRequest.create({
@@ -1475,6 +1501,14 @@ router.put("/leave-requests/:id", authenticateToken, attachmentUpload.single("at
         const pastDateError = await factoryPastDateError(request.requesterEmpNo, kind, leaveType, fromDate);
         if (pastDateError) {
             return res.status(400).json({ success: false, message: pastDateError });
+        }
+        // An edit that keeps the same start date and type was already on time
+        // when it was filed; only a new date/type is checked against the notice.
+        if (String(fromDate).slice(0, 10) !== String(request.fromDate).slice(0, 10) || leaveType !== request.leaveType || kind !== request.kind) {
+            const noticeError = await leaveNoticeError(request.requesterEmpNo, kind, leaveType, fromDate);
+            if (noticeError) {
+                return res.status(400).json({ success: false, message: noticeError });
+            }
         }
         if (kind === "leave" && LEAVE_TYPES_REQUIRING_ATTACHMENT.has(leaveType) && !req.file && !request.attachmentUrl) {
             return res.status(400).json({
