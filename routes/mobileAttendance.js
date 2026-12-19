@@ -606,6 +606,37 @@ router.get("/hr/punches/:id/selfie", async (req, res) => {
     }
 });
 
+// ---- Flagged days (2026-12-19) -------------------------------------------
+// A day is flagged when any accepted selfie of it was taken with the back
+// camera or its face check is red / orange / gray. Such a day must be
+// confirmed by HR (POST /hr/sheet/:id/face-confirm) before it is posted.
+const FLAG_FACE_LEVELS = ["red", "orange", "gray"];
+function isFlaggedDay(list, face) {
+    return (list || []).some((p) => p.camera === "back") || FLAG_FACE_LEVELS.includes(face?.level);
+}
+// Row ids (of the given rows) that are flagged and not yet confirmed.
+async function unconfirmedFlaggedIds(rows) {
+    const todo = rows.filter((r) => !r.faceConfirmedAt);
+    if (!todo.length) return new Set();
+    const punches = await MobAttPunch.findAll({
+        where: { status: "accepted", [Op.or]: todo.map((r) => ({ empNo: r.empNo, workDate: r.workDate })) },
+        attributes: ["id", "empNo", "workDate", "camera"], raw: true,
+    });
+    const scores = punches.length ? await MobAttFaceScore.findAll({
+        where: { punchId: { [Op.in]: punches.map((p) => p.id) } },
+        attributes: ["punchId", "status", "refScore", "bestOtherEmpNo", "bestOtherScore"], raw: true,
+    }) : [];
+    const scoreOf = Object.fromEntries(scores.map((x) => [String(x.punchId), x]));
+    const out = new Set();
+    for (const r of todo) {
+        const list = punches.filter((p) => p.empNo === r.empNo && String(p.workDate) === String(r.workDate));
+        const flagged = list.some((p) => p.camera === "back"
+            || FLAG_FACE_LEVELS.includes(faceFlag(scoreOf[String(p.id)])?.level));
+        if (flagged) out.add(r.id);
+    }
+    return out;
+}
+
 // ---- Daily sheet ---------------------------------------------------------
 // GET /hr/sheet?posted=no|yes|all&dateFrom&dateTo&search&face=flagged
 router.get("/hr/sheet", async (req, res) => {
@@ -689,11 +720,13 @@ router.get("/hr/sheet", async (req, res) => {
         const locIds = [...new Set(rows.flatMap((r) => [r.inLocationId, r.outLocationId]).filter(Boolean))];
         const locs = locIds.length ? await MobAttLocation.findAll({ where: { id: { [Op.in]: locIds } } }) : [];
         const locName = Object.fromEntries(locs.map((l) => [l.id, l.name]));
-        const userNames = await resolveUserNames(rows.map((r) => r.postedByUserId).filter(Boolean));
+        const userNames = await resolveUserNames(rows.flatMap((r) => [r.postedByUserId, r.faceConfirmedByUserId]).filter(Boolean));
 
         const items = rows.map((r) => {
             const list = punchesByKey[`${r.empNo}|${r.workDate}`];
             const sel = selfiesOf(list);
+            const face = faceOf(r.empNo, list);
+            const flaggedDay = isFlaggedDay(list, face);
             return {
                 id: r.id, empNo: r.empNo, compNo: r.compNo, workDate: r.workDate,
                 inTime: r.inTime, outTime: r.outTime,
@@ -710,11 +743,15 @@ router.get("/hr/sheet", async (req, res) => {
                 ...sel,
                 inFace: levelOf(sel.inPunchId),
                 outFace: levelOf(sel.outPunchId),
-                face: faceOf(r.empNo, list),
+                face,
+                flagged: flaggedDay,
+                faceConfirmedAt: r.faceConfirmedAt,
+                faceConfirmedBy: r.faceConfirmedByUserId ? (userNames[r.faceConfirmedByUserId]?.name || null) : null,
+                needsFaceConfirm: flaggedDay && !r.faceConfirmedAt,
                 employee: employeeJson(emps.get(r.empNo)),
             };
         });
-        const flagged = (i) => i.backCamera || ["red", "orange", "gray"].includes(i.face?.level);
+        const flagged = (i) => i.flagged;
         res.json({ success: true, items: req.query.face === "flagged" ? items.filter(flagged) : items });
     } catch (err) {
         console.error("❌ MOBILE ATTENDANCE SHEET ERROR:", err);
@@ -928,7 +965,9 @@ router.post("/hr/sheet/confirm", HR_CONFIRM, async (req, res) => {
 
         const posted = [];
         const skipped = [];
+        const needFace = await unconfirmedFlaggedIds(rows);
         for (const r of rows) {
+            if (needFace.has(r.id)) { skipped.push({ id: r.id, reason: "face_not_confirmed" }); continue; }
             const emp = emps.get(r.empNo);
             const compNo = emp?.compNo ?? r.compNo;
             if (!emp || compNo == null) { skipped.push({ id: r.id, reason: "employee_not_in_erp" }); continue; }
@@ -970,6 +1009,21 @@ router.post("/hr/sheet/confirm", HR_CONFIRM, async (req, res) => {
 
 // POST /hr/sheet/:id/undo -- take a posted day back out of the ERP; the
 // row returns to pending (with its times) for HR to fix and confirm again.
+// POST /hr/sheet/:id/face-confirm -- HR checked the photos of a flagged day
+// and confirms it is the employee, so the day may be posted (2026-12-19).
+router.post("/hr/sheet/:id/face-confirm", HR_CONFIRM, async (req, res) => {
+    try {
+        const row = await MobAttSheetRow.findByPk(req.params.id);
+        if (!row) return res.status(404).json({ success: false, message: "Row not found" });
+        if (!(await assertInScope(req, res, row.empNo))) return;
+        await row.update({ faceConfirmedAt: new Date(), faceConfirmedByUserId: req.user.userId });
+        res.json({ success: true });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE FACE CONFIRM ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to confirm" });
+    }
+});
+
 router.post("/hr/sheet/:id/undo", HR_CONFIRM, async (req, res) => {
     try {
         const row = await MobAttSheetRow.findByPk(req.params.id);

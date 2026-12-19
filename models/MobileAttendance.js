@@ -117,6 +117,10 @@ export const MobAttSheetRow = sequelizeUtf8.define('MobAttSheetRow', {
     // The exact times written to TA_ReadData, so undo deletes exactly those.
     postedInTime: { type: DataTypes.STRING(5), allowNull: true },
     postedOutTime: { type: DataTypes.STRING(5), allowNull: true },
+    // A day flagged by the face check / back camera must be confirmed by HR
+    // (photos checked) before it can be posted to the ERP (2026-12-19).
+    faceConfirmedAt: { type: DataTypes.DATE, allowNull: true },
+    faceConfirmedByUserId: { type: DataTypes.INTEGER, allowNull: true },
 }, {
     tableName: 'MobAttSheetRows',
     timestamps: true,
@@ -175,6 +179,9 @@ export const MobAttSetting = sequelizeUtf8.define('MobAttSetting', {
     updatedByUserId: { type: DataTypes.INTEGER, allowNull: true },
     lastCleanupAt: { type: DataTypes.DATE, allowNull: true },
     lastCleanupCount: { type: DataTypes.INTEGER, allowNull: true },
+    // Employees already auto-added as new hires (JSON array), so one HR
+    // removed is never added back (2026-12-19).
+    autoAddedEmpNos: { type: DataTypes.TEXT, allowNull: true },
 }, {
     tableName: 'MobAttSettings',
     timestamps: true,
