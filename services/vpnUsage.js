@@ -306,6 +306,32 @@ async function pollNetwork(net) {
     return added;
 }
 
+// The event log carries the client name as it was when the event happened, so
+// a name corrected later in Meraki ("Firas Abzakh-VPN" -> "Tariq Tayeh-VPN")
+// never reaches rows already saved. Each poll reads the current "<name>-VPN"
+// names of the network's VPN clients and writes them onto that login's rows,
+// old ones too (2026-12-19: renames are corrections, same person).
+async function syncClientNames(net) {
+    const clients = await merakiGet(`/networks/${net.id}/clients?timespan=2592000&perPage=1000`);
+    const latest = new Map();
+    for (const c of Array.isArray(clients) ? clients : []) {
+        const login = lower(c.user);
+        const name = String(c.description || '').trim();
+        if (!login || !/[-_ ]VPN$/i.test(name)) continue;
+        const prev = latest.get(login);
+        if (!prev || String(c.lastSeen || '') > prev.seen) latest.set(login, { name, seen: String(c.lastSeen || '') });
+    }
+    let changed = 0;
+    for (const [login, { name }] of latest) {
+        const [n] = await VpnSession.update(
+            { clientName: name },
+            { where: { networkId: net.id, login, [Op.or]: [{ clientName: null }, { clientName: { [Op.ne]: name } }] } },
+        );
+        changed += n;
+    }
+    return changed;
+}
+
 export async function pollVpnEvents() {
     if (!merakiConfigured()) return { ok: false, error: 'MERAKI_API_KEY is not set on the server' };
     if (running) return { ok: false, error: 'Already running' };
@@ -320,6 +346,9 @@ export async function pollVpnEvents() {
         for (const n of networks) {
             try {
                 added += await pollNetwork({ id: n.id, name: n.name });
+                await syncClientNames({ id: n.id, name: n.name }).catch((err) => {
+                    console.warn(`VPN client names (${n.name}): ${err.message}`);
+                });
             } catch (err) {
                 errors.push(`${n.name}: ${err.message}`);
                 await saveCursor(n.id, await readCursor(n.id), err.message).catch(() => {});
