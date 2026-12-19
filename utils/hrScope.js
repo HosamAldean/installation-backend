@@ -82,6 +82,17 @@ export async function isInHrScope(role, targetEmpNo) {
     return result.recordset.length > 0;
 }
 
+// Iron Production (Petra company 1, Work_place 8001) -- all steel staff,
+// whatever their employee number (2026-12-19: 70 active, 68 of them 300xxx).
+export async function isIronProductionEmp(targetEmpNo) {
+    const empNo = parseInt(targetEmpNo);
+    if (!empNo) return false;
+    const result = await withSqlRetry("erp", (pool) => pool.request()
+        .input("empNo", empNo)
+        .query(`SELECT 1 FROM ${SQL_DB}.dbo.PayEmp WHERE Emp_num = @empNo AND Comp_num = 1 AND Work_place = 8001`));
+    return result.recordset.length > 0;
+}
+
 // hr-queue uses the exact same scope as everything else now -- kept as
 // separate exports (rather than reusing getHrScopedEmpNos/isInHrScope
 // directly) so routes/hrRequests.js's call sites don't need to change if

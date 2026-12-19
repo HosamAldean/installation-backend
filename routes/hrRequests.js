@@ -31,7 +31,7 @@ import {
     HrVisitReportRow,
 } from "../models/index.js";
 import { isSupervisorOf, getSupervisedEmpNos, hasRealSupervisor, getEmpNosWithoutRealSupervisor, getSupervisorUserId, getFallbackManagerUserIds, isGeneralManager } from "../utils/supervisorLookup.js";
-import { isHrScopedRole, isInHrScope, getHrQueueEmpNos, isInHrQueueScope, getHrReviewerUserIds, getFinanceReviewerUserIds, filterByFinanceScope, isInFinanceScope, getGmReviewerUserIds, resolveSecondApprover, awaitedSecondApprover, recordCustomApprover, getCustomApprover, getCustomAssignments, isBuiltInSecondApproverEmpNo, getThirdApproverEmpNo, isAwaitingThirdApproval, getSecondApprovalSourceEmpNos, secondStageApproverFor, isSecondApproverEmpNo, getUserIdsForEmpNo, INSTALLATION_SECOND_APPROVER_EMP_NO, ITTIHAD_TRANSPORT_APPROVER_EMP_NO, isEligibleForVisitReport } from "../utils/hrScope.js";
+import { isHrScopedRole, isInHrScope, getHrQueueEmpNos, isInHrQueueScope, getHrReviewerUserIds, getFinanceReviewerUserIds, filterByFinanceScope, isInFinanceScope, getGmReviewerUserIds, resolveSecondApprover, awaitedSecondApprover, recordCustomApprover, getCustomApprover, getCustomAssignments, isBuiltInSecondApproverEmpNo, getThirdApproverEmpNo, isAwaitingThirdApproval, getSecondApprovalSourceEmpNos, secondStageApproverFor, isSecondApproverEmpNo, getUserIdsForEmpNo, INSTALLATION_SECOND_APPROVER_EMP_NO, ITTIHAD_TRANSPORT_APPROVER_EMP_NO, isEligibleForVisitReport, isIronProductionEmp } from "../utils/hrScope.js";
 import { resolveEmployeeNames, resolveVacationBalances } from "../utils/employeeLookup.js";
 import { resolveUserNames } from "../utils/userLookup.js";
 import { resolveProjectLabels, withProjectDisplay } from "../utils/projectLookup.js";
@@ -333,19 +333,11 @@ const MIN_DEPARTURE_MINUTES = 30;
 // day. Everyone else is unaffected.
 const PAST_DATE_MESSAGE = "لا يمكن تقديم طلب بتاريخ سابق لليوم / A request can't start before today";
 
-// Iron Production staff with 300xxx numbers (Work_place 8001; checked
-// 2026-12-19: 68 active, all in 8001 -- 300699 in Movement 7400 is general
-// HR and never under these rules) are back on the rule from before
+// Iron Production staff (Petra Work_place 8001, all steel, any employee
+// number -- 70 active on 2026-12-19) are back on the rule from before
 // 2026-12-17: exempt from the 17:00 notice rule (same-day leave allowed at
 // any hour) but still no past dates, per explicit direction 2026-12-19.
-// The two 8001 staff without a 300 number (100060, 201855) were put on the
-// same rule the same day, per explicit direction -- so all of Iron
-// Production is back on the pre-17-Dec rule.
-const STEEL_NON_300_EMP_NOS = new Set(["100060", "201855"]);
-const isSteel300 = (empNo) => {
-    const n = String(empNo ?? "").trim();
-    return n.startsWith("300") || STEEL_NON_300_EMP_NOS.has(n);
-};
+// Decided by work place, not the 300 number prefix (user's choice).
 
 async function factoryPastDateError(empNo, kind, leaveType, fromDate) {
     if (!fromDate || (kind === "leave" && leaveType === "sick")) return null;
@@ -365,13 +357,13 @@ const NOTICE_MESSAGE = "يجب تقديم طلب الإجازة قبل السا�
 
 async function leaveNoticeError(empNo, kind, leaveType, fromDate, now = new Date()) {
     if (kind !== "leave" || !NOTICE_LEAVE_TYPES.has(leaveType) || !fromDate) return null;
-    if (isSteel300(empNo)) return null;
     const start = new Date(`${String(fromDate).slice(0, 10)}T00:00:00Z`);
     start.setUTCDate(start.getUTCDate() - 1);
     const dayBefore = start.toISOString().slice(0, 10);
     const today = now.toLocaleDateString("en-CA", { timeZone: "Asia/Amman" });
     const clock = now.toLocaleTimeString("en-GB", { timeZone: "Asia/Amman", hour: "2-digit", minute: "2-digit", hour12: false });
     if (today < dayBefore || (today === dayBefore && clock < NOTICE_CUTOFF)) return null;
+    if (await isIronProductionEmp(empNo)) return null;
     if (await isInHrScope("hr_factory", empNo)) return NOTICE_MESSAGE;
     if (await isInHrScope("hr_ittihad", empNo)) return NOTICE_MESSAGE;
     return null;
