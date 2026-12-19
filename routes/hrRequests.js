@@ -333,8 +333,17 @@ const MIN_DEPARTURE_MINUTES = 30;
 // day. Everyone else is unaffected.
 const PAST_DATE_MESSAGE = "لا يمكن تقديم طلب بتاريخ سابق لليوم / A request can't start before today";
 
+// Iron Production staff with 300xxx numbers (Work_place 8001; checked
+// 2026-12-19: 68 active, all in 8001 -- 300699 in Movement 7400 is general
+// HR and never under these rules) may request a leave or departure for any
+// date: exempt from the no-past-date and 17:00 notice rules, per explicit
+// direction 2026-12-19. 8001 staff without a 300 number (100060, 201855)
+// keep both rules.
+const isSteel300 = (empNo) => String(empNo ?? "").trim().startsWith("300");
+
 async function factoryPastDateError(empNo, kind, leaveType, fromDate) {
     if (!fromDate || (kind === "leave" && leaveType === "sick")) return null;
+    if (isSteel300(empNo)) return null;
     const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Amman" });
     if (String(fromDate).slice(0, 10) >= today) return null;
     return (await isInHrScope("hr_factory", empNo)) ? PAST_DATE_MESSAGE : null;
@@ -351,6 +360,7 @@ const NOTICE_MESSAGE = "يجب تقديم طلب الإجازة قبل السا�
 
 async function leaveNoticeError(empNo, kind, leaveType, fromDate, now = new Date()) {
     if (kind !== "leave" || !NOTICE_LEAVE_TYPES.has(leaveType) || !fromDate) return null;
+    if (isSteel300(empNo)) return null;
     const start = new Date(`${String(fromDate).slice(0, 10)}T00:00:00Z`);
     start.setUTCDate(start.getUTCDate() - 1);
     const dayBefore = start.toISOString().slice(0, 10);
