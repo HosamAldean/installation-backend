@@ -338,8 +338,14 @@ const PAST_DATE_MESSAGE = "لا يمكن تقديم طلب بتاريخ سابق
 // HR and never under these rules) are back on the rule from before
 // 2026-12-17: exempt from the 17:00 notice rule (same-day leave allowed at
 // any hour) but still no past dates, per explicit direction 2026-12-19.
-// 8001 staff without a 300 number (100060, 201855) keep both rules.
-const isSteel300 = (empNo) => String(empNo ?? "").trim().startsWith("300");
+// The two 8001 staff without a 300 number (100060, 201855) were put on the
+// same rule the same day, per explicit direction -- so all of Iron
+// Production is back on the pre-17-Dec rule.
+const STEEL_NON_300_EMP_NOS = new Set(["100060", "201855"]);
+const isSteel300 = (empNo) => {
+    const n = String(empNo ?? "").trim();
+    return n.startsWith("300") || STEEL_NON_300_EMP_NOS.has(n);
+};
 
 async function factoryPastDateError(empNo, kind, leaveType, fromDate) {
     if (!fromDate || (kind === "leave" && leaveType === "sick")) return null;
