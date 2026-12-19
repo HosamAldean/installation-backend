@@ -335,15 +335,14 @@ const PAST_DATE_MESSAGE = "لا يمكن تقديم طلب بتاريخ سابق
 
 // Iron Production staff with 300xxx numbers (Work_place 8001; checked
 // 2026-12-19: 68 active, all in 8001 -- 300699 in Movement 7400 is general
-// HR and never under these rules) may request a leave or departure for any
-// date: exempt from the no-past-date and 17:00 notice rules, per explicit
-// direction 2026-12-19. 8001 staff without a 300 number (100060, 201855)
-// keep both rules.
+// HR and never under these rules) are back on the rule from before
+// 2026-12-17: exempt from the 17:00 notice rule (same-day leave allowed at
+// any hour) but still no past dates, per explicit direction 2026-12-19.
+// 8001 staff without a 300 number (100060, 201855) keep both rules.
 const isSteel300 = (empNo) => String(empNo ?? "").trim().startsWith("300");
 
 async function factoryPastDateError(empNo, kind, leaveType, fromDate) {
     if (!fromDate || (kind === "leave" && leaveType === "sick")) return null;
-    if (isSteel300(empNo)) return null;
     const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Amman" });
     if (String(fromDate).slice(0, 10) >= today) return null;
     return (await isInHrScope("hr_factory", empNo)) ? PAST_DATE_MESSAGE : null;
