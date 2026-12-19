@@ -28,6 +28,7 @@ import {
     MobAttFaceScore, MobAttFaceRef,
 } from "../models/MobileAttendance.js";
 import { faceFlag, setHrRef, clearHrRef, setUploadedRef, uploadedRefFile } from "../utils/faceMatchJobs.js";
+import { getMobAttSettings, retentionMonths, cutoffDate, RETENTION_OPTIONS } from "../utils/mobAttRetention.js";
 import {
     loadErpEmployees, getErpEmployee, searchErpEmployees,
     resolveShiftAssignments, getDailyPrograms, postDayToErp, undoDayInErp,
@@ -799,6 +800,41 @@ router.get("/hr/face/:empNo/ref-photo", async (req, res) => {
     } catch (err) {
         console.error("❌ MOBILE ATTENDANCE FACE REF PHOTO ERROR:", err);
         res.status(500).json({ success: false, message: "Failed to load the photo" });
+    }
+});
+
+// ---- Settings (2026-12-19) ------------------------------------------------
+// GET /hr/settings -- photo retention; PUT (admin only) { photoRetentionMonths }.
+router.get("/hr/settings", async (req, res) => {
+    try {
+        const row = await getMobAttSettings();
+        const months = await retentionMonths();
+        res.json({
+            success: true,
+            photoRetentionMonths: months,
+            options: RETENTION_OPTIONS,
+            keepFrom: cutoffDate(months),
+            lastCleanupAt: row.lastCleanupAt,
+            lastCleanupCount: row.lastCleanupCount,
+            canEdit: req.user.role === "admin",
+        });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE SETTINGS ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load the settings" });
+    }
+});
+
+router.put("/hr/settings", async (req, res) => {
+    try {
+        if (req.user.role !== "admin") return res.status(403).json({ success: false, message: "Only admin can change this" });
+        const months = parseInt(req.body.photoRetentionMonths, 10);
+        if (!RETENTION_OPTIONS.includes(months)) return res.status(400).json({ success: false, message: "Choose 3, 6 or 12 months" });
+        const row = await getMobAttSettings();
+        await row.update({ photoRetentionMonths: months, updatedByUserId: req.user.userId });
+        res.json({ success: true, photoRetentionMonths: months, keepFrom: cutoffDate(months) });
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE SETTINGS SAVE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to save the settings" });
     }
 });
 

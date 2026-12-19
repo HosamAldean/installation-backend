@@ -22,6 +22,7 @@ import { startNetworkMonitor } from './services/networkMonitor.js';
 import { startVpnUsageMonitor } from './services/vpnUsage.js';
 import { startItOpsMonitor } from './services/itOps.js';
 import { startFaceMatch } from './utils/faceMatchJobs.js';
+import { startSelfieRetention } from './utils/mobAttRetention.js';
 import { startLanScan } from './services/lanScan.js';
 import { LATEST_VERSION_CODE, LATEST_VERSION_NAME, MIN_SUPPORTED_VERSION_CODE, DOWNLOAD_URL, UPDATE_PAGE_URL, WHATS_NEW_EN, WHATS_NEW_AR } from './constants/mobileAppVersion.js';
 
@@ -544,6 +545,7 @@ import http from "http";
         startLanScan();
         startAuditRetention();
         startFaceMatch();
+        startSelfieRetention();
     }
 })();
 

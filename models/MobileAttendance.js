@@ -165,3 +165,17 @@ export const MobAttFaceRef = sequelizeUtf8.define('MobAttFaceRef', {
     tableName: 'MobAttFaceRefs',
     timestamps: true,
 });
+
+// ---- Settings (2026-12-19) -------------------------------------------------
+// One row. photoRetentionMonths: check-in selfies older than this are deleted
+// every night (utils/mobAttRetention.js); admin picks 3, 6 or 12 months.
+export const MobAttSetting = sequelizeUtf8.define('MobAttSetting', {
+    id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+    photoRetentionMonths: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 6 },
+    updatedByUserId: { type: DataTypes.INTEGER, allowNull: true },
+    lastCleanupAt: { type: DataTypes.DATE, allowNull: true },
+    lastCleanupCount: { type: DataTypes.INTEGER, allowNull: true },
+}, {
+    tableName: 'MobAttSettings',
+    timestamps: true,
+});
