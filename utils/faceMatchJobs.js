@@ -12,6 +12,7 @@
 //                  is compared again with the references.
 //
 // Off with FACE_MATCH=off, or when the model files are missing.
+import fs from "fs";
 import path from "path";
 import { Op } from "sequelize";
 import { MobAttPunch, MobAttFaceScore, MobAttFaceRef } from "../models/MobileAttendance.js";
@@ -152,12 +153,51 @@ export async function setHrRef(empNo, punchId, userId) {
         empNo: Number(empNo), punchId, embedding: s.embedding, source: "hr",
         chosenByUserId: userId ?? null, modelVersion: s.modelVersion || FACE_MODEL_VERSION,
     });
+    await fs.promises.unlink(uploadedRefFile(empNo)).catch(() => {});
     await rescoreAll();
 }
 
 export async function clearHrRef(empNo) {
     await MobAttFaceRef.destroy({ where: { empNo: Number(empNo) } });
+    await fs.promises.unlink(uploadedRefFile(empNo)).catch(() => {});
     await pickAutoRefs();
+}
+
+// ---- Uploaded reference photo (2026-12-19) --------------------------------
+// HR can upload a photo (e.g. an HR file photo) as the reference instead of
+// picking a check-in selfie. Stored as private-uploads/face-refs/<empNo>.jpg;
+// the MobAttFaceRefs row has source 'hr' and punchId null. Must show exactly
+// one clear face, or it is refused.
+export const REF_UPLOAD_DIR = path.resolve(process.cwd(), "private-uploads/face-refs");
+export const uploadedRefFile = (empNo) => path.join(REF_UPLOAD_DIR, `${Number(empNo)}.jpg`);
+
+export async function setUploadedRef(empNo, bytes, userId) {
+    const { default: sharp } = await import("sharp");
+    await fs.promises.mkdir(REF_UPLOAD_DIR, { recursive: true });
+    const jpg = await sharp(bytes).rotate()
+        .resize({ width: 1280, height: 1280, fit: "inside", withoutEnlargement: true })
+        .jpeg({ quality: 88 }).toBuffer();
+    const tmp = path.join(REF_UPLOAD_DIR, `${Number(empNo)}.${Date.now()}.tmp.jpg`);
+    await fs.promises.writeFile(tmp, jpg);
+    try {
+        const r = await analyseSelfie(tmp);
+        const bad = (m) => Object.assign(new Error(m), { status: 400 });
+        if (r.status === "dark") throw bad("The photo is too dark / الصورة معتمة جداً");
+        if (r.status === "no_face") throw bad("No face found in the photo / لم يتم العثور على وجه في الصورة");
+        if (r.status === "multi") throw bad("More than one face in the photo / يوجد أكثر من وجه في الصورة");
+        if (r.status !== "ok" || !r.embedding) throw bad("The photo can't be used / لا يمكن استخدام الصورة");
+        if ((r.detScore ?? 0) < REF_MIN_DET || (r.faceSizePx ?? 0) < REF_MIN_FACE_PX) {
+            throw bad("The face is not clear enough or too small / الوجه غير واضح أو صغير جداً");
+        }
+        await fs.promises.rename(tmp, uploadedRefFile(empNo));
+        await MobAttFaceRef.upsert({
+            empNo: Number(empNo), punchId: null, embedding: embeddingToBuffer(r.embedding), source: "hr",
+            chosenByUserId: userId ?? null, modelVersion: FACE_MODEL_VERSION,
+        });
+    } finally {
+        await fs.promises.unlink(tmp).catch(() => {});
+    }
+    await rescoreAll();
 }
 
 export function startFaceMatch() {

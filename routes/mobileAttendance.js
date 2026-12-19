@@ -27,7 +27,7 @@ import {
     MobAttLocation, MobAttEmployee, MobAttEmployeeLocation, MobAttPunch, MobAttSheetRow,
     MobAttFaceScore, MobAttFaceRef,
 } from "../models/MobileAttendance.js";
-import { faceFlag, setHrRef, clearHrRef } from "../utils/faceMatchJobs.js";
+import { faceFlag, setHrRef, clearHrRef, setUploadedRef, uploadedRefFile } from "../utils/faceMatchJobs.js";
 import {
     loadErpEmployees, getErpEmployee, searchErpEmployees,
     resolveShiftAssignments, getDailyPrograms, postDayToErp, undoDayInErp,
@@ -65,6 +65,22 @@ const upload = multer({
 function uploadSelfie(req, res, next) {
     upload.single("selfie")(req, res, (err) => {
         if (err) return res.status(400).json({ success: false, message: err.code === "LIMIT_FILE_SIZE" ? "The photo is larger than 6 MB" : err.message });
+        next();
+    });
+}
+// HR-uploaded reference photo (2026-12-19): kept in memory, checked for one
+// clear face and saved as a JPG by setUploadedRef.
+const refUpload = multer({
+    storage: multer.memoryStorage(),
+    fileFilter: (req, file, cb) => {
+        if (/^image\/(jpeg|png|webp)$/.test(file.mimetype)) return cb(null, true);
+        return cb(new Error("The photo must be a JPG, PNG or WebP image"));
+    },
+    limits: { fileSize: 10 * 1024 * 1024 },
+});
+function uploadRefPhoto(req, res, next) {
+    refUpload.single("photo")(req, res, (err) => {
+        if (err) return res.status(400).json({ success: false, message: err.code === "LIMIT_FILE_SIZE" ? "The photo is larger than 10 MB" : err.message });
         next();
     });
 }
@@ -658,9 +674,11 @@ router.get("/hr/sheet", async (req, res) => {
                     refScore: sc.refScore, otherScore: sc.bestOtherScore,
                     refPunchId: refOf[String(empNo)]?.punchId ?? null,
                     refSource: refOf[String(empNo)]?.source ?? null,
+                    refUploaded: !!refOf[String(empNo)] && !refOf[String(empNo)].punchId,
                     otherEmpNo: other,
                     otherEmployee: other ? employeeJson(emps.get(other)) : null,
                     otherRefPunchId: other ? refOf[String(other)]?.punchId ?? null : null,
+                    otherRefUploaded: !!(other && refOf[String(other)] && !refOf[String(other)].punchId),
                 };
             }
             return worst;
@@ -723,7 +741,7 @@ router.get("/hr/face/:empNo", async (req, res) => {
         const names = ref?.chosenByUserId ? await resolveUserNames([ref.chosenByUserId]) : {};
         res.json({
             success: true,
-            ref: ref ? { punchId: ref.punchId, source: ref.source, chosenBy: names[ref.chosenByUserId]?.name || null, at: ref.updatedAt } : null,
+            ref: ref ? { punchId: ref.punchId, source: ref.source, uploaded: ref.source === "hr" && !ref.punchId, chosenBy: names[ref.chosenByUserId]?.name || null, at: ref.updatedAt } : null,
             photos: scores.filter((x) => pOf[String(x.punchId)]).map((x) => {
                 const p = pOf[String(x.punchId)];
                 return { punchId: x.punchId, workDate: p.workDate, time: p.localTime, type: p.punchType, status: x.status, refScore: x.refScore };
@@ -748,6 +766,39 @@ router.put("/hr/face/:empNo/ref", HR_CONFIRM, async (req, res) => {
         if (err.status === 400) return res.status(400).json({ success: false, message: err.message });
         console.error("❌ MOBILE ATTENDANCE FACE REF SET ERROR:", err);
         res.status(500).json({ success: false, message: "Failed to set the reference photo" });
+    }
+});
+
+// POST /hr/face/:empNo/ref-upload (multipart "photo") -- HR uploads a photo
+// as the reference (2026-12-19). Refused unless it shows one clear face.
+router.post("/hr/face/:empNo/ref-upload", HR_CONFIRM, uploadRefPhoto, async (req, res) => {
+    try {
+        const empNo = intOrNull(req.params.empNo);
+        if (!empNo) return res.status(400).json({ success: false, message: "Bad employee number" });
+        if (!req.file?.buffer) return res.status(400).json({ success: false, message: "Choose a photo" });
+        if (!(await assertInScope(req, res, empNo))) return;
+        await setUploadedRef(empNo, req.file.buffer, req.user.userId);
+        res.json({ success: true });
+    } catch (err) {
+        if (err.status === 400) return res.status(400).json({ success: false, message: err.message });
+        console.error("❌ MOBILE ATTENDANCE FACE REF UPLOAD ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to save the photo" });
+    }
+});
+
+// GET /hr/face/:empNo/ref-photo -- the uploaded reference photo.
+router.get("/hr/face/:empNo/ref-photo", async (req, res) => {
+    try {
+        const empNo = intOrNull(req.params.empNo);
+        if (!empNo) return res.status(400).json({ success: false, message: "Bad employee number" });
+        if (!(await assertInScope(req, res, empNo))) return;
+        const file = uploadedRefFile(empNo);
+        if (!fs.existsSync(file)) return res.status(404).json({ success: false, message: "No uploaded photo" });
+        res.setHeader("Cache-Control", "private, no-cache");
+        res.sendFile(file);
+    } catch (err) {
+        console.error("❌ MOBILE ATTENDANCE FACE REF PHOTO ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load the photo" });
     }
 });
 
