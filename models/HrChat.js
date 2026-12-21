@@ -34,8 +34,30 @@ export const HrChatMessage = sequelizeUtf8.define('HrChatMessage', {
     attachmentFile: { type: DataTypes.STRING(120), allowNull: true },
     attachmentName: { type: DataTypes.STRING(200), allowNull: true },
     attachmentMimeType: { type: DataTypes.STRING(100), allowNull: true },
+    // Set when the message came from an HR broadcast (one copy per employee).
+    broadcastId: { type: DataTypes.INTEGER, allowNull: true },
 }, {
     tableName: 'HrChatMessages',
     timestamps: true,
     indexes: [{ fields: ['threadId', 'id'] }],
+});
+
+// HR broadcast (2026-12-21): one message sent by HR to selected employees or
+// to every active employee in the sender's HR scope. Each employee gets a
+// copy in their own conversation (HrChatMessages.broadcastId), so replies
+// stay private; this row is the history entry HR sees.
+export const HrChatBroadcast = sequelizeUtf8.define('HrChatBroadcast', {
+    id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+    senderUserId: { type: DataTypes.INTEGER, allowNull: true },
+    senderName: { type: DataTypes.STRING(150), allowNull: true },
+    senderRole: { type: DataTypes.STRING(50), allowNull: true },
+    targetMode: { type: DataTypes.STRING(10), allowNull: false }, // 'all' | 'selected'
+    body: { type: DataTypes.TEXT, allowNull: true },
+    attachmentFile: { type: DataTypes.STRING(120), allowNull: true },
+    attachmentName: { type: DataTypes.STRING(200), allowNull: true },
+    attachmentMimeType: { type: DataTypes.STRING(100), allowNull: true },
+    recipientCount: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+}, {
+    tableName: 'HrChatBroadcasts',
+    timestamps: true,
 });
