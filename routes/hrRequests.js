@@ -421,6 +421,19 @@ async function getShiftStartMinutes(empNo, forDate) {
 // clearly deliberate later-day departure (e.g. 12:00-15:00) never hits
 // this floor at all, however short -- confirmed live this exact case was
 // wrongly rejected before this fix, which is what prompted narrowing it.
+// Ittihad (hr_ittihad scope) and factory-HR staff except Iron Production
+// (Work_place 8001): a departure can be at most 4 hours -- exactly 4:00 is
+// fine, longer must be filed as a leave. Per explicit direction 2026-12-21.
+const MAX_DEPARTURE_MINUTES = 240;
+const MAX_DEPARTURE_MESSAGE = "لا يمكن أن تزيد المغادرة عن 4 ساعات، يرجى تقديم طلب إجازة بدلاً منها / A departure can't be longer than 4 hours -- please submit a leave request instead";
+
+async function isMaxDepartureEmp(empNo) {
+    const n = parseInt(empNo, 10);
+    if (!Number.isInteger(n)) return false;
+    if (await isInHrScope("hr_ittihad", n)) return true;
+    return (await isInHrScope("hr_factory", n)) && !(await isIronProductionEmp(n));
+}
+
 async function departureDurationError(empNo, fromDate, fromTime, toTime) {
     const [fh, fm] = String(fromTime).split(":").map(Number);
     const [th, tm] = String(toTime).split(":").map(Number);
@@ -432,6 +445,9 @@ async function departureDurationError(empNo, fromDate, fromTime, toTime) {
     const rawDuration = toMinutes - fromMinutes;
     if (rawDuration <= 0) {
         return "Return time must be after the departure time -- check you didn't mix up AM/PM";
+    }
+    if (rawDuration > MAX_DEPARTURE_MINUTES && (await isMaxDepartureEmp(empNo))) {
+        return MAX_DEPARTURE_MESSAGE;
     }
     const shiftStartMinutes = await getShiftStartMinutes(empNo, fromDate);
     const startsAtOrBeforeShift = shiftStartMinutes != null && fromMinutes <= shiftStartMinutes;
