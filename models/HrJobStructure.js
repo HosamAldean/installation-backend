@@ -35,3 +35,14 @@ export const HrJobErpMap = sequelizeUtf8.define('HrJobErpMap', {
     tableName: 'HrJobErpMaps',
     timestamps: true,
 });
+
+// Employees hidden from the Job Structure page (2026-12-21) -- hidden for
+// everyone; managed with hr.job_structure_exclude (admin + hr_manager).
+export const HrJobExcludedEmp = sequelizeUtf8.define('HrJobExcludedEmp', {
+    empNo: { type: DataTypes.INTEGER, primaryKey: true },
+    reason: { type: DataTypes.STRING(200), allowNull: true },
+    excludedByUserId: { type: DataTypes.INTEGER, allowNull: true },
+}, {
+    tableName: 'HrJobExcludedEmps',
+    timestamps: true,
+});

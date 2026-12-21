@@ -7,7 +7,7 @@
 import fs from "fs";
 import path from "path";
 import { withSqlRetry } from "../config/db.js";
-import { HrJobPosition, HrJobErpMap } from "../models/HrJobStructure.js";
+import { HrJobPosition, HrJobErpMap, HrJobExcludedEmp } from "../models/HrJobStructure.js";
 import { PermissionGrant } from "../models/PermissionGrant.js";
 import { PERMISSIONS } from "../constants/permissions.js";
 import { jobTitleKey } from "../utils/jobTitleMatch.js";
@@ -18,12 +18,15 @@ const GRANTS = [
     ["hr_manager", PERMISSIONS.HR_JOB_STRUCTURE_EDIT],
     ["gm", PERMISSIONS.HR_JOB_STRUCTURE],
     ["gm", PERMISSIONS.HR_JOB_STRUCTURE_SALARY],
+    // 2026-12-21: hide/unhide employees -- admin (always) + hr_manager.
+    ["hr_manager", PERMISSIONS.HR_JOB_STRUCTURE_EXCLUDE],
 ];
 
 const run = async () => {
     try {
         await HrJobPosition.sync();
         await HrJobErpMap.sync();
+        await HrJobExcludedEmp.sync();
         const seed = JSON.parse(fs.readFileSync(path.resolve("data/job-structure-2024.json"), "utf8"));
         const have = new Set((await HrJobPosition.findAll({ attributes: ["code"] })).map((p) => p.code));
         let added = 0;

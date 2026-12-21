@@ -15,12 +15,18 @@ import { withSqlRetry } from "../config/db.js";
 import { authenticateToken } from "../middleware/auth.js";
 import { requirePermission, blockGmWrites, getPermissionsForRole } from "../middleware/permissions.js";
 import { PERMISSIONS } from "../constants/permissions.js";
-import { HrJobPosition, HrJobErpMap } from "../models/HrJobStructure.js";
+import { HrJobPosition, HrJobErpMap, HrJobExcludedEmp } from "../models/HrJobStructure.js";
+import { resolveUserNames } from "../utils/userLookup.js";
 import { decodeBmp } from "../utils/bmpDecode.js";
 
 const router = express.Router();
 const VIEW = requirePermission(PERMISSIONS.HR_JOB_STRUCTURE);
 const EDIT = requirePermission(PERMISSIONS.HR_JOB_STRUCTURE_EDIT);
+const EXCLUDE = requirePermission(PERMISSIONS.HR_JOB_STRUCTURE_EXCLUDE);
+
+async function isExcluded(empNo) {
+    return !!(await HrJobExcludedEmp.findByPk(empNo, { attributes: ["empNo"] }));
+}
 const COMP = 1;
 
 const descDir = path.resolve(process.cwd(), "private-uploads/job-descriptions");
@@ -66,7 +72,7 @@ function descFilesFor(p, onDisk) {
 // ------------------------------------------------------------------
 router.get("/tree", authenticateToken, VIEW, async (req, res) => {
     try {
-        const [positions, maps, onDiskList, emps, canSalary, canEdit] = await Promise.all([
+        const [positions, maps, onDiskList, emps, canSalary, canEdit, canExclude, excludedRows] = await Promise.all([
             HrJobPosition.findAll({ order: [["sortOrder", "ASC"], ["code", "ASC"]] }),
             HrJobErpMap.findAll(),
             fs.promises.readdir(descDir).catch(() => []),
@@ -80,10 +86,13 @@ router.get("/tree", authenticateToken, VIEW, async (req, res) => {
                 ORDER BY e.Emp_num`)),
             hasKey(req, PERMISSIONS.HR_JOB_STRUCTURE_SALARY),
             hasKey(req, PERMISSIONS.HR_JOB_STRUCTURE_EDIT),
+            hasKey(req, PERMISSIONS.HR_JOB_STRUCTURE_EXCLUDE),
+            HrJobExcludedEmp.findAll({ order: [["createdAt", "DESC"]] }),
         ]);
+        const excludedSet = new Set(excludedRows.map((x) => x.empNo));
         const onDisk = new Set(onDiskList);
         const mapBy = new Map(maps.map((m) => [m.erpJobCode, m]));
-        const employees = emps.recordset.map((e) => ({
+        const allEmployees = emps.recordset.map((e) => ({
             empNo: e.empNo,
             name: e.name || e.nameEn || `#${e.empNo}`,
             nameEn: e.nameEn || null,
@@ -94,6 +103,21 @@ router.get("/tree", authenticateToken, VIEW, async (req, res) => {
             hasPhoto: !!e.hasPhoto,
             positionCode: mapBy.get(e.jobCode)?.positionCode ?? null,
         }));
+        const employees = allEmployees.filter((e) => !excludedSet.has(e.empNo));
+        let excluded = [];
+        if (canExclude && excludedRows.length) {
+            const byNo = new Map(allEmployees.map((e) => [e.empNo, e]));
+            const users = await resolveUserNames(excludedRows.map((x) => x.excludedByUserId).filter(Boolean));
+            excluded = excludedRows.map((x) => ({
+                empNo: x.empNo,
+                name: byNo.get(x.empNo)?.name ?? null,
+                jobTitle: byNo.get(x.empNo)?.jobTitle ?? null,
+                active: byNo.has(x.empNo),
+                reason: x.reason,
+                by: users[x.excludedByUserId]?.name ?? null,
+                at: x.createdAt,
+            }));
+        }
         const jobs = new Map();
         for (const e of employees) {
             const j = jobs.get(e.jobCode) || { erpJobCode: e.jobCode, title: e.jobTitle, employees: 0, positionCode: mapBy.get(e.jobCode)?.positionCode ?? null, auto: !!mapBy.get(e.jobCode)?.auto };
@@ -104,6 +128,8 @@ router.get("/tree", authenticateToken, VIEW, async (req, res) => {
             success: true,
             canSalary,
             canEdit,
+            canExclude,
+            excluded,
             positions: positions.map((p) => ({
                 code: p.code,
                 deptCode: p.deptCode,
@@ -147,6 +173,7 @@ router.get("/employees/:empNo", authenticateToken, VIEW, async (req, res) => {
     const empNo = parseIntParam(req.params.empNo);
     if (!empNo) return res.status(400).json({ success: false, message: "Bad employee number" });
     try {
+        if (await isExcluded(empNo)) return res.status(404).json({ success: false, message: "Employee not found" });
         const r = await withSqlRetry("erp", (pool) => pool.request().input("e", empNo).input("c", COMP).query(`
             SELECT e.Emp_num, e.EmpName, e.EmpEngName, e.Job_code, j.job_Desc, e.WPlaceDesc, e.Work_place,
                    e.Apt_Date, e.Start_work_date, e.Birth_date, e.Social_date, e.Work_status, e.Work_status_date,
@@ -202,6 +229,7 @@ router.get("/employees/:empNo/photo", authenticateToken, VIEW, async (req, res) 
     const empNo = parseIntParam(req.params.empNo);
     if (!empNo) return res.status(400).end();
     try {
+        if (await isExcluded(empNo)) return res.status(404).end();
         const len = await withSqlRetry("erp", (pool) => pool.request().input("e", empNo).input("c", COMP).query(
             "SELECT DATALENGTH(EmpImg) AS len FROM [DB].dbo.PayEmp WHERE Emp_num = @e AND Comp_num = @c"));
         const n = len.recordset[0]?.len;
@@ -337,6 +365,37 @@ router.put("/erp-map/:erpJobCode", authenticateToken, EDIT, blockGmWrites, async
         res.json({ success: true });
     } catch (err) {
         console.error("❌ JOB STRUCTURE MAP ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to save" });
+    }
+});
+
+// ------------------------------------------------------------------
+// Hidden employees (hr.job_structure_exclude)
+// ------------------------------------------------------------------
+router.post("/excluded", authenticateToken, EXCLUDE, blockGmWrites, async (req, res) => {
+    const empNo = parseIntParam(req.body?.empNo);
+    if (!empNo) return res.status(400).json({ success: false, message: "Bad employee number" });
+    try {
+        const r = await withSqlRetry("erp", (pool) => pool.request().input("e", empNo).input("c", COMP).query(
+            "SELECT 1 AS x FROM [DB].dbo.PayEmp WHERE Emp_num = @e AND Comp_num = @c"));
+        if (!r.recordset.length) return res.status(404).json({ success: false, message: "Employee not found" });
+        const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 200) || null : null;
+        await HrJobExcludedEmp.upsert({ empNo, reason, excludedByUserId: req.user.userId ?? null });
+        res.json({ success: true });
+    } catch (err) {
+        console.error("❌ JOB STRUCTURE EXCLUDE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to save" });
+    }
+});
+
+router.delete("/excluded/:empNo", authenticateToken, EXCLUDE, blockGmWrites, async (req, res) => {
+    const empNo = parseIntParam(req.params.empNo);
+    if (!empNo) return res.status(400).json({ success: false, message: "Bad employee number" });
+    try {
+        await HrJobExcludedEmp.destroy({ where: { empNo } });
+        res.json({ success: true });
+    } catch (err) {
+        console.error("❌ JOB STRUCTURE UNEXCLUDE ERROR:", err);
         res.status(500).json({ success: false, message: "Failed to save" });
     }
 });

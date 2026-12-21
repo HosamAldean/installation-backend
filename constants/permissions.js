@@ -192,6 +192,10 @@ export const PERMISSIONS = Object.freeze({
     HR_JOB_STRUCTURE: 'hr.job_structure',
     HR_JOB_STRUCTURE_SALARY: 'hr.job_structure_salary',
     HR_JOB_STRUCTURE_EDIT: 'hr.job_structure_edit',
+    // Hide/unhide employees from the Job Structure page (2026-12-21): a
+    // hidden employee is removed from the chart, counts, search, details,
+    // photo and salary for everyone; holders see the hidden list to unhide.
+    HR_JOB_STRUCTURE_EXCLUDE: 'hr.job_structure_exclude',
     // Approval Rules page (2026-12-08): per-employee routing exceptions and
     // the fixed approvers (factory manager, 554, Ittihad transport).
     HR_APPROVAL_RULES: 'hr.approval_rules',
@@ -451,6 +455,7 @@ export const PERMISSION_GROUPS = [
             { key: PERMISSIONS.HR_JOB_STRUCTURE, labelKey: 'hrJobStructure' },
             { key: PERMISSIONS.HR_JOB_STRUCTURE_SALARY, labelKey: 'hrJobStructureSalary' },
             { key: PERMISSIONS.HR_JOB_STRUCTURE_EDIT, labelKey: 'hrJobStructureEdit' },
+            { key: PERMISSIONS.HR_JOB_STRUCTURE_EXCLUDE, labelKey: 'hrJobStructureExclude' },
         ],
     },
     {
