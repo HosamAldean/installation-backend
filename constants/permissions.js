@@ -185,6 +185,13 @@ export const PERMISSIONS = Object.freeze({
     // HR side of the employee <-> HR chat (routes/hrChat.js), scoped like
     // the HR queue. The employee side needs no key (linked payroll record).
     HR_CHAT: 'hr.chat',
+    // Job Structure page (2026-12-21, routes/jobStructure.js): Petra org
+    // chart by 2024 job code, employees per position, job description files.
+    // SALARY = see basic salary + salary changes; EDIT = move/rename/add
+    // positions, map ERP job codes, upload description files.
+    HR_JOB_STRUCTURE: 'hr.job_structure',
+    HR_JOB_STRUCTURE_SALARY: 'hr.job_structure_salary',
+    HR_JOB_STRUCTURE_EDIT: 'hr.job_structure_edit',
     // Approval Rules page (2026-12-08): per-employee routing exceptions and
     // the fixed approvers (factory manager, 554, Ittihad transport).
     HR_APPROVAL_RULES: 'hr.approval_rules',
@@ -441,6 +448,9 @@ export const PERMISSION_GROUPS = [
             { key: PERMISSIONS.HR_ADVANCES_APPROVE, labelKey: 'hrAdvancesApprove' },
             { key: PERMISSIONS.HR_ADVANCE_REQUESTS_MANAGE, labelKey: 'hrAdvanceRequestsManage' },
             { key: PERMISSIONS.HR_CHAT, labelKey: 'hrChat' },
+            { key: PERMISSIONS.HR_JOB_STRUCTURE, labelKey: 'hrJobStructure' },
+            { key: PERMISSIONS.HR_JOB_STRUCTURE_SALARY, labelKey: 'hrJobStructureSalary' },
+            { key: PERMISSIONS.HR_JOB_STRUCTURE_EDIT, labelKey: 'hrJobStructureEdit' },
         ],
     },
     {
