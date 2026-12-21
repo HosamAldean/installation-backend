@@ -135,6 +135,7 @@ router.get("/tree", authenticateToken, VIEW, async (req, res) => {
                 deptCode: p.deptCode,
                 titleAr: p.titleAr,
                 titleEn: p.titleEn,
+                generalDesc: p.generalDesc || null,
                 parentCode: p.parentCode,
                 oldCodes: p.oldCodes ? p.oldCodes.split(",") : [],
                 files: descFilesFor(p, onDisk),
@@ -321,6 +322,11 @@ router.put("/positions/:code", authenticateToken, EDIT, blockGmWrites, async (re
             patch.titleAr = t;
         }
         if (req.body?.titleEn !== undefined) patch.titleEn = cleanTitle(req.body.titleEn) || null;
+        if (req.body?.generalDesc !== undefined) {
+            const g = String(req.body.generalDesc ?? "").replace(/\r\n/g, "\n").trim();
+            if (g.length > 4000) return res.status(400).json({ success: false, message: "General description is too long (max 4000 characters)" });
+            patch.generalDesc = g || null;
+        }
         if (req.body?.parentCode !== undefined) {
             const parentCode = req.body.parentCode === null || req.body.parentCode === "" ? null : parseIntParam(req.body.parentCode);
             if (parentCode != null && !(await HrJobPosition.findByPk(parentCode))) return res.status(400).json({ success: false, message: "Parent position not found" });

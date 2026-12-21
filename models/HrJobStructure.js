@@ -18,6 +18,8 @@ export const HrJobPosition = sequelizeUtf8.define('HrJobPosition', {
     // when empty the 2009 PDFs named <oldCode>.pdf are used.
     descFile: { type: DataTypes.STRING(120), allowNull: true },
     descName: { type: DataTypes.STRING(200), allowNull: true },
+    // الوصف العام للوظيفة -- the general description paragraph (page 1 of the PDF).
+    generalDesc: { type: DataTypes.TEXT, allowNull: true },
     sortOrder: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
     updatedByUserId: { type: DataTypes.INTEGER, allowNull: true },
 }, {
