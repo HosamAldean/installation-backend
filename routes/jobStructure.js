@@ -172,7 +172,7 @@ router.get("/employees/:empNo", authenticateToken, VIEW, async (req, res) => {
             startedAt: toDate(e.Start_work_date),
             birthDate: toDate(e.Birth_date),
             socialSecurityFrom: toDate(e.Social_date),
-            active: String(e.Work_status) === "1",
+            active: e.Work_status === true || String(e.Work_status) === "1",
             mobile: e.MobileNo ? String(e.MobileNo).trim() : null,
             email: e.Email ? String(e.Email).trim() : null,
             supervisor: e.Supervisor_No ? { empNo: e.Supervisor_No, name: e.supervisorName } : null,
