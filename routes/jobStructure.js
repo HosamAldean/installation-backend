@@ -15,7 +15,7 @@ import { withSqlRetry } from "../config/db.js";
 import { authenticateToken } from "../middleware/auth.js";
 import { requirePermission, blockGmWrites, getPermissionsForRole } from "../middleware/permissions.js";
 import { PERMISSIONS } from "../constants/permissions.js";
-import { HrJobPosition, HrJobErpMap, HrJobExcludedEmp } from "../models/HrJobStructure.js";
+import { HrJobPosition, HrJobErpMap, HrJobExcludedEmp, HrJobExtraRole } from "../models/HrJobStructure.js";
 import { resolveUserNames } from "../utils/userLookup.js";
 import { decodeBmp } from "../utils/bmpDecode.js";
 
@@ -79,7 +79,7 @@ function descFilesFor(p, onDisk, withHidden = false) {
 // ------------------------------------------------------------------
 router.get("/tree", authenticateToken, VIEW, async (req, res) => {
     try {
-        const [positions, maps, onDiskList, emps, canSalary, canEdit, canExclude, excludedRows] = await Promise.all([
+        const [positions, maps, onDiskList, emps, canSalary, canEdit, canExclude, excludedRows, extraRows] = await Promise.all([
             HrJobPosition.findAll({ order: [["sortOrder", "ASC"], ["code", "ASC"]] }),
             HrJobErpMap.findAll(),
             fs.promises.readdir(descDir).catch(() => []),
@@ -95,6 +95,7 @@ router.get("/tree", authenticateToken, VIEW, async (req, res) => {
             hasKey(req, PERMISSIONS.HR_JOB_STRUCTURE_EDIT),
             hasKey(req, PERMISSIONS.HR_JOB_STRUCTURE_EXCLUDE),
             HrJobExcludedEmp.findAll({ order: [["createdAt", "DESC"]] }),
+            HrJobExtraRole.findAll({ order: [["createdAt", "ASC"]] }),
         ]);
         const excludedSet = new Set(excludedRows.map((x) => x.empNo));
         const onDisk = new Set(onDiskList);
@@ -149,6 +150,14 @@ router.get("/tree", authenticateToken, VIEW, async (req, res) => {
                 hiddenFiles: canEdit ? descFilesFor(p, onDisk, true) : [],
             })),
             employees,
+            // additional jobs of active, not hidden employees
+            extraRoles: (() => {
+                const active = new Set(employees.map((e) => e.empNo));
+                const posSet = new Set(positions.map((p) => p.code));
+                return extraRows
+                    .filter((x) => active.has(x.empNo) && posSet.has(x.positionCode))
+                    .map((x) => ({ id: x.id, empNo: x.empNo, positionCode: x.positionCode, note: x.note }));
+            })(),
             erpJobs: [...jobs.values()].sort((a, b) => b.employees - a.employees),
         });
     } catch (err) {
@@ -360,6 +369,7 @@ router.delete("/positions/:code", authenticateToken, EDIT, blockGmWrites, async 
         if (!p) return res.status(404).json({ success: false, message: "Position not found" });
         if (await HrJobPosition.count({ where: { parentCode: code } })) return res.status(400).json({ success: false, message: "Move or delete its sub-positions first" });
         if (await HrJobErpMap.count({ where: { positionCode: code } })) return res.status(400).json({ success: false, message: "ERP job codes are linked to this position -- move them first" });
+        if (await HrJobExtraRole.count({ where: { positionCode: code } })) return res.status(400).json({ success: false, message: "Employees have this as an additional job -- remove them first" });
         await p.destroy();
         res.json({ success: true });
     } catch (err) {
@@ -390,6 +400,42 @@ router.put("/erp-map/:erpJobCode", authenticateToken, EDIT, blockGmWrites, async
 // ------------------------------------------------------------------
 // Hidden employees (hr.job_structure_exclude)
 // ------------------------------------------------------------------
+// ------------------------------------------------------------------
+// Additional jobs (hr.job_structure_edit)
+// ------------------------------------------------------------------
+router.post("/extra-roles", authenticateToken, EDIT, blockGmWrites, async (req, res) => {
+    const empNo = parseIntParam(req.body?.empNo);
+    const positionCode = parseIntParam(req.body?.positionCode);
+    if (!empNo || !positionCode) return res.status(400).json({ success: false, message: "Choose the employee and the job" });
+    try {
+        if (!(await HrJobPosition.findByPk(positionCode))) return res.status(404).json({ success: false, message: "Position not found" });
+        const r = await withSqlRetry("erp", (pool) => pool.request().input("e", empNo).input("c", COMP).query(
+            "SELECT Job_code FROM [DB].dbo.PayEmp WHERE Emp_num = @e AND Comp_num = @c"));
+        if (!r.recordset.length) return res.status(404).json({ success: false, message: "Employee not found" });
+        const main = await HrJobErpMap.findByPk(r.recordset[0].Job_code);
+        if (main?.positionCode === positionCode) return res.status(400).json({ success: false, message: "This is already the employee's main job" });
+        if (await HrJobExtraRole.findOne({ where: { empNo, positionCode } })) return res.status(409).json({ success: false, message: "The employee already has this job" });
+        const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 200) || null : null;
+        await HrJobExtraRole.create({ empNo, positionCode, note, createdByUserId: req.user.userId ?? null });
+        res.json({ success: true });
+    } catch (err) {
+        console.error("❌ JOB STRUCTURE EXTRA ROLE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to save" });
+    }
+});
+
+router.delete("/extra-roles/:id", authenticateToken, EDIT, blockGmWrites, async (req, res) => {
+    const id = parseIntParam(req.params.id);
+    try {
+        const n = id ? await HrJobExtraRole.destroy({ where: { id } }) : 0;
+        if (!n) return res.status(404).json({ success: false, message: "Not found" });
+        res.json({ success: true });
+    } catch (err) {
+        console.error("❌ JOB STRUCTURE EXTRA ROLE DELETE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to remove" });
+    }
+});
+
 router.post("/excluded", authenticateToken, EXCLUDE, blockGmWrites, async (req, res) => {
     const empNo = parseIntParam(req.body?.empNo);
     if (!empNo) return res.status(400).json({ success: false, message: "Bad employee number" });

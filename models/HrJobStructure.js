@@ -51,3 +51,19 @@ export const HrJobExcludedEmp = sequelizeUtf8.define('HrJobExcludedEmp', {
     tableName: 'HrJobExcludedEmps',
     timestamps: true,
 });
+
+// Additional jobs (2026-12-22): an employee's main job comes from the ERP job
+// code; HR can give them more chart jobs here (e.g. a safety monitor who is
+// also in HR). Headcounts use the main job only; an additional holder keeps a
+// job from showing as vacant. Managed with hr.job_structure_edit.
+export const HrJobExtraRole = sequelizeUtf8.define('HrJobExtraRole', {
+    id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
+    empNo: { type: DataTypes.INTEGER, allowNull: false },
+    positionCode: { type: DataTypes.INTEGER, allowNull: false },
+    note: { type: DataTypes.STRING(200), allowNull: true },
+    createdByUserId: { type: DataTypes.INTEGER, allowNull: true },
+}, {
+    tableName: 'HrJobExtraRoles',
+    timestamps: true,
+    indexes: [{ unique: true, fields: ['empNo', 'positionCode'] }],
+});
