@@ -149,7 +149,7 @@
   "titleAr": "مساعد فني صيانة",
   "oldCodes": [],
   "oldTitles": [],
-  "parentCode": 1120
+  "parentCode": 1121
  },
  {
   "code": 1131,
@@ -395,7 +395,7 @@
    "رسام أوتوكاد",
    "رسّام أوتوكاد"
   ],
-  "parentCode": 1620
+  "parentCode": 2410
  },
  {
   "code": 2000,
@@ -591,7 +591,7 @@
   "titleAr": "مساعد محاسب",
   "oldCodes": [],
   "oldTitles": [],
-  "parentCode": 3120
+  "parentCode": 3100
  },
  {
   "code": 3200,
@@ -1023,7 +1023,7 @@
   "oldTitles": [
    "مبرمج التصنيع"
   ],
-  "parentCode": 6000
+  "parentCode": 6001
  },
  {
   "code": 6110,
@@ -1053,7 +1053,7 @@
    "مساعد مبرمج التصنيع",
    "مدخل بيانات"
   ],
-  "parentCode": 6110
+  "parentCode": 6100
  },
  {
   "code": 6120,
@@ -1067,7 +1067,7 @@
    "مشرف تجهيز",
    "مشرف تجميع"
   ],
-  "parentCode": 6100
+  "parentCode": 6001
  },
  {
   "code": 6121,
@@ -1133,7 +1133,7 @@
   "oldTitles": [
    "مشرف ألوكوبوند"
   ],
-  "parentCode": 6100
+  "parentCode": 6001
  },
  {
   "code": 6131,
@@ -1157,7 +1157,7 @@
   "oldTitles": [
    "رئيس قسم المنجرة وأبواب الكراجات"
   ],
-  "parentCode": 6100
+  "parentCode": 6001
  },
  {
   "code": 6141,
@@ -1703,7 +1703,7 @@
   "titleAr": "مساعد معلم تركيب مشاريع خاصة",
   "oldCodes": [],
   "oldTitles": [],
-  "parentCode": 7510
+  "parentCode": 7500
  },
  {
   "code": 8000,
@@ -1715,7 +1715,7 @@
   "oldTitles": [
    "مساعد المدير العام لشؤون الحديد"
   ],
-  "parentCode": 1004
+  "parentCode": 1000
  },
  {
   "code": 8001,
@@ -1767,7 +1767,7 @@
   "oldTitles": [
    "مساعد مدير إنتاج الحديد"
   ],
-  "parentCode": 8000
+  "parentCode": 8001
  },
  {
   "code": 8211,
@@ -1789,7 +1789,7 @@
    "معلم جمع حديد",
    "معلم لحام أرجون / أكسجين"
   ],
-  "parentCode": 8000
+  "parentCode": 8001
  },
  {
   "code": 8219,
@@ -1801,7 +1801,7 @@
   "oldTitles": [
    "مساعد معلم حديد"
   ],
-  "parentCode": 8000
+  "parentCode": 8211
  },
  {
   "code": 8221,
@@ -1813,7 +1813,7 @@
   "oldTitles": [
    "معلم قص منشار"
   ],
-  "parentCode": 8000
+  "parentCode": 8001
  },
  {
   "code": 8230,
@@ -1825,7 +1825,7 @@
   "oldTitles": [
    "مشرف قسم الصاج"
   ],
-  "parentCode": 8000
+  "parentCode": 8001
  },
  {
   "code": 8231,
@@ -1859,7 +1859,7 @@
    "معلم جمع",
    "معلم لحام أرجون"
   ],
-  "parentCode": 8000
+  "parentCode": 8001
  },
  {
   "code": 8249,
@@ -1867,7 +1867,7 @@
   "titleAr": "مساعد معلم ستانلس ستيل",
   "oldCodes": [],
   "oldTitles": [],
-  "parentCode": 8000
+  "parentCode": 8241
  },
  {
   "code": 8250,
@@ -1879,7 +1879,7 @@
   "oldTitles": [
    "مشرف قسم الدهان"
   ],
-  "parentCode": 8000
+  "parentCode": 8001
  },
  {
   "code": 8251,
@@ -1909,7 +1909,7 @@
   "oldTitles": [
    "مشرف قسم التركيب"
   ],
-  "parentCode": 8000
+  "parentCode": 8001
  },
  {
   "code": 8261,
