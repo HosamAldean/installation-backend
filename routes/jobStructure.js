@@ -55,15 +55,22 @@ function departmentOf(w) {
 
 // Description files available for a position: the uploaded one first, then
 // the 2009 PDFs named by old code (and by its own code, e.g. 1004.pdf).
-function descFilesFor(p, onDisk) {
+// Files HR removed from the position (hiddenFiles) are left out; pass
+// withHidden to get only those instead.
+function hiddenFilesOf(p) {
+    return new Set(String(p.hiddenFiles || "").split(",").map((f) => f.trim()).filter(Boolean));
+}
+
+function descFilesFor(p, onDisk, withHidden = false) {
     const out = [];
+    const hidden = hiddenFilesOf(p);
     if (p.descFile && onDisk.has(p.descFile)) out.push({ file: p.descFile, name: p.descName || p.descFile, kind: "uploaded" });
     const codes = [p.code, ...String(p.oldCodes || "").split(",").map((c) => c.trim()).filter(Boolean)];
     for (const c of codes) {
         const f = `${c}.pdf`;
         if (onDisk.has(f) && !out.some((x) => x.file === f)) out.push({ file: f, name: f, kind: String(c) === String(p.code) ? "current" : "2009" });
     }
-    return out;
+    return out.filter((x) => (x.kind === "uploaded" ? !withHidden : hidden.has(x.file) === withHidden));
 }
 
 // ------------------------------------------------------------------
@@ -139,6 +146,7 @@ router.get("/tree", authenticateToken, VIEW, async (req, res) => {
                 parentCode: p.parentCode,
                 oldCodes: p.oldCodes ? p.oldCodes.split(",") : [],
                 files: descFilesFor(p, onDisk),
+                hiddenFiles: canEdit ? descFilesFor(p, onDisk, true) : [],
             })),
             employees,
             erpJobs: [...jobs.values()].sort((a, b) => b.employees - a.employees),
@@ -441,26 +449,52 @@ router.post("/positions/:code/description", authenticateToken, EDIT, blockGmWrit
     }
 });
 
-// Remove a position's uploaded job description. The file is moved to
-// job-descriptions/removed (not deleted) so it can be restored by hand.
-// The 2009 PDFs (<code>.pdf) are not touched.
+// Remove a job description file from a position (?file=<name>; no file = the
+// uploaded one). The uploaded file is moved to job-descriptions/removed (kept
+// for restore by hand). A 2009/current PDF is only hidden for this position --
+// the file stays on disk, other positions may share it -- and can be shown
+// again with POST /positions/:code/description/restore.
 router.delete("/positions/:code/description", authenticateToken, EDIT, blockGmWrites, async (req, res) => {
     const code = parseIntParam(req.params.code);
     try {
         const p = code != null ? await HrJobPosition.findByPk(code) : null;
         if (!p) return res.status(404).json({ success: false, message: "Position not found" });
-        const old = p.descFile;
-        if (!old) return res.status(400).json({ success: false, message: "This position has no uploaded file" });
-        await p.update({ descFile: null, descName: null, updatedByUserId: req.user.userId ?? null });
-        if (old.startsWith("pos-") && /^[\w.-]+$/.test(old)) {
-            const removedDir = path.join(descDir, "removed");
-            await fs.promises.mkdir(removedDir, { recursive: true });
-            await fs.promises.rename(path.join(descDir, old), path.join(removedDir, old)).catch(() => {});
+        const file = req.query.file ? path.basename(String(req.query.file)) : p.descFile;
+        if (!file) return res.status(400).json({ success: false, message: "This position has no uploaded file" });
+        if (file === p.descFile) {
+            await p.update({ descFile: null, descName: null, updatedByUserId: req.user.userId ?? null });
+            if (file.startsWith("pos-") && /^[\w.-]+$/.test(file)) {
+                const removedDir = path.join(descDir, "removed");
+                await fs.promises.mkdir(removedDir, { recursive: true });
+                await fs.promises.rename(path.join(descDir, file), path.join(removedDir, file)).catch(() => {});
+            }
+            return res.json({ success: true });
         }
+        const onDisk = new Set(await fs.promises.readdir(descDir).catch(() => []));
+        if (!descFilesFor(p, onDisk).some((x) => x.file === file)) return res.status(404).json({ success: false, message: "File not found for this position" });
+        const hidden = hiddenFilesOf(p);
+        hidden.add(file);
+        await p.update({ hiddenFiles: [...hidden].join(","), updatedByUserId: req.user.userId ?? null });
         res.json({ success: true });
     } catch (err) {
         console.error("❌ JOB STRUCTURE REMOVE FILE ERROR:", err);
         res.status(500).json({ success: false, message: "Failed to remove the file" });
+    }
+});
+
+router.post("/positions/:code/description/restore", authenticateToken, EDIT, blockGmWrites, async (req, res) => {
+    const code = parseIntParam(req.params.code);
+    try {
+        const p = code != null ? await HrJobPosition.findByPk(code) : null;
+        if (!p) return res.status(404).json({ success: false, message: "Position not found" });
+        const file = path.basename(String(req.body?.file || ""));
+        const hidden = hiddenFilesOf(p);
+        if (!hidden.delete(file)) return res.status(400).json({ success: false, message: "This file is not hidden" });
+        await p.update({ hiddenFiles: hidden.size ? [...hidden].join(",") : null, updatedByUserId: req.user.userId ?? null });
+        res.json({ success: true });
+    } catch (err) {
+        console.error("❌ JOB STRUCTURE RESTORE FILE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to show the file again" });
     }
 });
 

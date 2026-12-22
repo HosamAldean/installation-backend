@@ -20,6 +20,9 @@ export const HrJobPosition = sequelizeUtf8.define('HrJobPosition', {
     descName: { type: DataTypes.STRING(200), allowNull: true },
     // الوصف العام للوظيفة -- the general description paragraph (page 1 of the PDF).
     generalDesc: { type: DataTypes.TEXT, allowNull: true },
+    // 2009/current PDFs HR removed from this position (comma separated file
+    // names). The files stay on disk: several positions can share one.
+    hiddenFiles: { type: DataTypes.TEXT, allowNull: true },
     sortOrder: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
     updatedByUserId: { type: DataTypes.INTEGER, allowNull: true },
 }, {
