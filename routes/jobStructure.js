@@ -441,4 +441,27 @@ router.post("/positions/:code/description", authenticateToken, EDIT, blockGmWrit
     }
 });
 
+// Remove a position's uploaded job description. The file is moved to
+// job-descriptions/removed (not deleted) so it can be restored by hand.
+// The 2009 PDFs (<code>.pdf) are not touched.
+router.delete("/positions/:code/description", authenticateToken, EDIT, blockGmWrites, async (req, res) => {
+    const code = parseIntParam(req.params.code);
+    try {
+        const p = code != null ? await HrJobPosition.findByPk(code) : null;
+        if (!p) return res.status(404).json({ success: false, message: "Position not found" });
+        const old = p.descFile;
+        if (!old) return res.status(400).json({ success: false, message: "This position has no uploaded file" });
+        await p.update({ descFile: null, descName: null, updatedByUserId: req.user.userId ?? null });
+        if (old.startsWith("pos-") && /^[\w.-]+$/.test(old)) {
+            const removedDir = path.join(descDir, "removed");
+            await fs.promises.mkdir(removedDir, { recursive: true });
+            await fs.promises.rename(path.join(descDir, old), path.join(removedDir, old)).catch(() => {});
+        }
+        res.json({ success: true });
+    } catch (err) {
+        console.error("❌ JOB STRUCTURE REMOVE FILE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to remove the file" });
+    }
+});
+
 export default router;
