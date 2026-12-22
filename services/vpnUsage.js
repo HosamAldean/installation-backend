@@ -317,7 +317,7 @@ async function syncClientNames(net) {
     for (const c of Array.isArray(clients) ? clients : []) {
         const login = lower(c.user);
         const name = String(c.description || '').trim();
-        if (!login || !/[-_ ]VPN$/i.test(name)) continue;
+        if (!login || !isPersonName(name)) continue;
         const prev = latest.get(login);
         if (!prev || String(c.lastSeen || '') > prev.seen) latest.set(login, { name, seen: String(c.lastSeen || '') });
     }
@@ -424,11 +424,17 @@ function ammanDayStart(day) {
     return new Date(new Date(`${day}T00:00:00Z`).getTime() - AMMAN_OFFSET_MS);
 }
 
+// A name IT typed in Meraki: "<name>-VPN" or, since 2026-12-22, a plain name
+// such as "Razan Aqel". Without one Meraki shows the device (a MAC address),
+// which is no use as a person's name.
+export function isPersonName(clientName) {
+    const c = String(clientName || '').trim();
+    return c !== '' && !/^([0-9a-f]{2}[:-]){5}[0-9a-f]{2}$/i.test(c);
+}
+
 export function displayName(clientName, login) {
-    // Meraki names a Client VPN user "<name>-VPN"; without one it shows the
-    // device (often a MAC address), which is no use as a person's name.
-    const c = String(clientName || '');
-    if (!/[-_ ]VPN$/i.test(c)) return login;
+    const c = String(clientName || '').trim();
+    if (!isPersonName(c)) return login;
     return c.replace(/[-_ ]?VPN$/i, '').trim() || login;
 }
 
@@ -828,7 +834,7 @@ export async function vpnLoginOptions() {
     const rows = await listVpnLogins();
     const m = new Map();
     for (const l of rows) {
-        if (!m.has(l.login) || /[-_ ]VPN$/i.test(String(l.clientName || ''))) m.set(l.login, displayName(l.clientName, l.login));
+        if (!m.has(l.login) || isPersonName(l.clientName)) m.set(l.login, displayName(l.clientName, l.login));
     }
     return [...m.entries()].map(([login, name]) => ({ login, name })).sort((a, b) => a.name.localeCompare(b.name));
 }
