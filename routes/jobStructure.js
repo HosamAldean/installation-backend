@@ -308,9 +308,13 @@ router.post("/positions", authenticateToken, EDIT, blockGmWrites, async (req, re
     if (!code || !titleAr) return res.status(400).json({ success: false, message: "Code and Arabic title are required" });
     try {
         if (await HrJobPosition.findByPk(code)) return res.status(409).json({ success: false, message: "This code already exists" });
-        if (parentCode != null && !(await HrJobPosition.findByPk(parentCode))) return res.status(400).json({ success: false, message: "Parent position not found" });
+        const parent = parentCode != null ? await HrJobPosition.findByPk(parentCode) : null;
+        if (parentCode != null && !parent) return res.status(400).json({ success: false, message: "Parent position not found" });
         const maxSort = (await HrJobPosition.max("sortOrder")) || 0;
-        await HrJobPosition.create({ code, titleAr, titleEn: cleanTitle(req.body?.titleEn) || null, parentCode, deptCode: Math.floor(code / 100) * 100, sortOrder: maxSort + 1, updatedByUserId: req.user.userId ?? null });
+        // A new job joins its parent's department (the code alone can be
+        // anything, e.g. 10000 under 1600); top-level jobs fall back to the code.
+        const deptCode = parent?.deptCode ?? Math.floor(code / 100) * 100;
+        await HrJobPosition.create({ code, titleAr, titleEn: cleanTitle(req.body?.titleEn) || null, parentCode, deptCode, sortOrder: maxSort + 1, updatedByUserId: req.user.userId ?? null });
         res.json({ success: true });
     } catch (err) {
         console.error("❌ JOB STRUCTURE ADD ERROR:", err);
