@@ -51,7 +51,7 @@ async function departments() {
     return [...out.values()].sort((a, b) => a.code - b.code).map(({ code, name }) => ({ code, name }));
 }
 
-const appliesList = (s) => (s.appliesTo === "all" ? "all" : String(s.appliesTo || "").split(",").map(Number).filter(Number.isInteger));
+const appliesList = (s) => (s.appliesTo === "all" ? "all" : String(s.appliesTo || "").split(",").filter(Boolean).map(Number).filter((n) => Number.isInteger(n) && n > 0));
 
 // ------------------------------------------------------------------
 // Everything the page needs in one call (~600 rows).
@@ -177,7 +177,7 @@ router.put("/systems/:code", authenticateToken, EDIT, blockGmWrites, async (req,
         if (b.ownerDeptCode !== undefined) upd.ownerDeptCode = Number.isInteger(b.ownerDeptCode) ? b.ownerDeptCode : null;
         if (b.appliesTo !== undefined) {
             upd.appliesTo = b.appliesTo === "all" ? "all"
-                : Array.isArray(b.appliesTo) ? [...new Set(b.appliesTo.filter(Number.isInteger))].join(",") || null : null;
+                : Array.isArray(b.appliesTo) ? [...new Set(b.appliesTo.filter((n) => Number.isInteger(n) && n > 0))].join(",") || null : null;
         }
         await s.update(upd);
         res.json({ success: true });
