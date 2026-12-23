@@ -258,6 +258,13 @@ export const PERMISSIONS = Object.freeze({
     // VPN usage report (routes/vpnReport.js, 2026-12-16): who used the
     // company VPN, how long, and which office PC over Remote Desktop.
     IT_VPN_REPORT: 'it.vpn_report',
+    // Ways of Working (2026-12-23, routes/ims.js): the Integrated Management
+    // System documents (policies, procedures, forms, instructions) by system
+    // and department. VIEW = browse/open/download; EDIT = titles, systems'
+    // departments, upload new versions, withdraw. Opened per role on the
+    // Permissions page (later: every employee role).
+    IMS_VIEW: 'ims.view',
+    IMS_EDIT: 'ims.edit',
 });
 
 // Every role that can be granted a permission. `admin` is deliberately
@@ -509,6 +516,16 @@ export const PERMISSION_GROUPS = [
             { key: PERMISSIONS.IT_SOFTWARE_DEPLOY, labelKey: 'itSoftwareDeploy' },
             { key: PERMISSIONS.IT_REMOTE, labelKey: 'itRemote' },
             { key: PERMISSIONS.IT_VPN_REPORT, labelKey: 'itVpnReport' },
+        ],
+    },
+    {
+        module: 'ims',
+        label: 'Ways of Working',
+        // Every role: the plan is to open viewing to all employees later.
+        roles: ASSIGNABLE_ROLES,
+        items: [
+            { key: PERMISSIONS.IMS_VIEW, labelKey: 'imsView' },
+            { key: PERMISSIONS.IMS_EDIT, labelKey: 'imsEdit' },
         ],
     },
 ];
