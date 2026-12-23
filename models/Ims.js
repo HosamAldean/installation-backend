@@ -61,3 +61,19 @@ export const ImsDocumentVersion = sequelizeUtf8.define('ImsDocumentVersion', {
     updatedAt: false,
     indexes: [{ fields: ['documentId'] }],
 });
+
+// Job links (2026-12-23): which systems / documents a Job Structure position
+// (HrJobPositions.code) works by. One row = one position + one system OR
+// one document (procedure, form, ...). Edited from both pages.
+export const ImsJobLink = sequelizeUtf8.define('ImsJobLink', {
+    id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
+    positionCode: { type: DataTypes.INTEGER, allowNull: false },
+    systemCode: { type: DataTypes.STRING(6), allowNull: true },
+    documentId: { type: DataTypes.INTEGER, allowNull: true },
+    createdByUserId: { type: DataTypes.INTEGER, allowNull: true },
+}, {
+    tableName: 'ImsJobLinks',
+    timestamps: true,
+    updatedAt: false,
+    indexes: [{ fields: ['positionCode'] }, { fields: ['documentId'] }, { fields: ['systemCode'] }],
+});

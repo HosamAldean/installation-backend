@@ -8,21 +8,32 @@ import fs from "fs";
 import path from "path";
 import multer from "multer";
 import { authenticateToken } from "../middleware/auth.js";
-import { requirePermission, blockGmWrites, getPermissionsForRole } from "../middleware/permissions.js";
+import { requirePermission, requireAnyPermission, blockGmWrites, getPermissionsForRole } from "../middleware/permissions.js";
 import { PERMISSIONS } from "../constants/permissions.js";
-import { ImsSystem, ImsDocument, ImsDocumentVersion } from "../models/Ims.js";
+import { ImsSystem, ImsDocument, ImsDocumentVersion, ImsJobLink } from "../models/Ims.js";
 import { HrJobPosition } from "../models/HrJobStructure.js";
 import { resolveUserNames } from "../utils/userLookup.js";
 
 const router = express.Router();
 const VIEW = requirePermission(PERMISSIONS.IMS_VIEW);
 const EDIT = requirePermission(PERMISSIONS.IMS_EDIT);
+// Job links are shown on the Job Structure page too: its viewers can read
+// the links and open the linked files, its editors can add/remove links.
+const VIEW_ANY = requireAnyPermission(PERMISSIONS.IMS_VIEW, PERMISSIONS.HR_JOB_STRUCTURE);
+const LINK_EDIT = requireAnyPermission(PERMISSIONS.IMS_EDIT, PERMISSIONS.HR_JOB_STRUCTURE_EDIT);
 
 export const imsDir = path.resolve(process.cwd(), "private-uploads/ims");
 fs.mkdirSync(imsDir, { recursive: true });
 
 export const DOC_TYPES = ["policy", "procedure", "form", "instruction", "manual", "scope", "index", "document"];
 const STATUSES = ["active", "old", "withdrawn"];
+
+async function canEditLinks(req) {
+    if (req.user.role === "admin") return true;
+    if (req.user.role === "gm") return false;
+    const keys = await getPermissionsForRole(req.user.role);
+    return keys.includes(PERMISSIONS.IMS_EDIT) || keys.includes(PERMISSIONS.HR_JOB_STRUCTURE_EDIT);
+}
 
 async function canEdit(req) {
     if (req.user.role === "admin") return true;
@@ -59,16 +70,22 @@ const appliesList = (s) => (s.appliesTo === "all" ? "all" : String(s.appliesTo |
 router.get("/overview", authenticateToken, VIEW, async (req, res) => {
     try {
         const editor = await canEdit(req);
-        const [systems, docs, depts] = await Promise.all([
+        const [systems, docs, depts, links, positions, linkEditor] = await Promise.all([
             ImsSystem.findAll({ order: [["sortOrder", "ASC"], ["code", "ASC"]] }),
             ImsDocument.findAll({ where: editor ? {} : { status: ["active", "old"] } }),
             departments(),
+            ImsJobLink.findAll({ order: [["positionCode", "ASC"]] }),
+            HrJobPosition.findAll({ attributes: ["code", "deptCode", "titleAr"], order: [["code", "ASC"]] }),
+            canEditLinks(req),
         ]);
         docs.sort((a, b) => a.code.localeCompare(b.code, "en", { numeric: true }));
         res.json({
             success: true,
             canEdit: editor,
+            canEditLinks: linkEditor,
             departments: depts,
+            positions: positions.map((p) => ({ code: p.code, deptCode: p.deptCode, titleAr: p.titleAr })),
+            jobLinks: links.map((l) => ({ id: l.id, positionCode: l.positionCode, systemCode: l.systemCode, documentId: l.documentId })),
             systems: systems.map((s) => ({
                 code: s.code, nameAr: s.nameAr, nameEn: s.nameEn,
                 ownerDeptCode: s.ownerDeptCode, appliesTo: appliesList(s),
@@ -104,7 +121,7 @@ function sendFile(res, file, downloadName, inline) {
 }
 
 // Current file: ?kind=pdf (default, opened in the browser) | word; &download=1 to save.
-router.get("/documents/:id/file", authenticateToken, VIEW, async (req, res) => {
+router.get("/documents/:id/file", authenticateToken, VIEW_ANY, async (req, res) => {
     try {
         const d = await ImsDocument.findByPk(Number(req.params.id));
         if (!d || (d.status === "withdrawn" && !(await canEdit(req)))) return res.status(404).json({ success: false, message: "Document not found" });
@@ -144,6 +161,103 @@ router.get("/versions/:vid/file", authenticateToken, VIEW, async (req, res) => {
     } catch (err) {
         console.error("❌ IMS VERSION FILE ERROR:", err);
         res.status(500).json({ success: false, message: "Failed to open the file" });
+    }
+});
+
+// ------------------------------------------------------------------
+// Job links (Job Structure <-> Ways of Working)
+// ------------------------------------------------------------------
+const docBrief = (d) => ({
+    id: d.id, code: d.code, systemCode: d.systemCode, type: d.type, titleAr: d.titleAr, titleEn: d.titleEn,
+    parentCode: d.parentCode, version: d.version, issueDate: d.issueDate, hasPdf: !!d.pdfFile, status: d.status,
+});
+const sysBrief = (s) => ({ code: s.code, nameAr: s.nameAr, nameEn: s.nameEn });
+
+// ?codes=1210,4110 -> for each position: its own links, and the systems its
+// department owns or that name the department in "applies to" (not "all").
+router.get("/jobs", authenticateToken, VIEW_ANY, async (req, res) => {
+    try {
+        const codes = [...new Set(String(req.query.codes || "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 20);
+        if (codes.length === 0) return res.status(400).json({ success: false, message: "codes required" });
+        const editor = await canEdit(req);
+        const [positions, links, systems] = await Promise.all([
+            HrJobPosition.findAll({ where: { code: codes }, attributes: ["code", "deptCode", "titleAr"] }),
+            ImsJobLink.findAll({ where: { positionCode: codes }, order: [["id", "ASC"]] }),
+            ImsSystem.findAll({ order: [["sortOrder", "ASC"], ["code", "ASC"]] }),
+        ]);
+        const docIds = [...new Set(links.map((l) => l.documentId).filter(Boolean))];
+        const docs = docIds.length > 0 ? await ImsDocument.findAll({ where: { id: docIds } }) : [];
+        const docById = new Map(docs.map((d) => [d.id, d]));
+        const sysByCode = new Map(systems.map((s) => [s.code, s]));
+        const counts = new Map();
+        for (const r of await ImsDocument.findAll({ attributes: ["systemCode", "type"], where: { status: "active" } })) {
+            if (r.type === "procedure") counts.set(r.systemCode, (counts.get(r.systemCode) || 0) + 1);
+        }
+        const linkEditor = await canEditLinks(req);
+        res.json({
+            success: true,
+            canEditLinks: linkEditor,
+            systems: linkEditor ? systems.map(sysBrief) : [],
+            jobs: codes.map((code) => {
+                const p = positions.find((x) => x.code === code);
+                const dept = p?.deptCode ?? null;
+                return {
+                    positionCode: code,
+                    titleAr: p?.titleAr ?? null,
+                    deptCode: dept,
+                    links: links.filter((l) => l.positionCode === code).map((l) => {
+                        const d = l.documentId ? docById.get(l.documentId) : null;
+                        if (l.documentId && (!d || (d.status === "withdrawn" && !editor))) return null;
+                        const s = l.systemCode ? sysByCode.get(l.systemCode) : null;
+                        if (l.systemCode && !s) return null;
+                        return { id: l.id, document: d ? docBrief(d) : null, system: s ? { ...sysBrief(s), procedures: counts.get(s.code) || 0 } : null };
+                    }).filter(Boolean),
+                    deptSystems: dept == null ? [] : systems.filter((s) => s.ownerDeptCode === dept
+                        || (Array.isArray(appliesList(s)) && appliesList(s).includes(dept)))
+                        .map((s) => ({ ...sysBrief(s), owner: s.ownerDeptCode === dept, procedures: counts.get(s.code) || 0 })),
+                };
+            }),
+        });
+    } catch (err) {
+        console.error("❌ IMS JOBS ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to load the job links" });
+    }
+});
+
+// { positionCode, systemCode } or { positionCode, documentId }
+router.post("/job-links", authenticateToken, LINK_EDIT, blockGmWrites, async (req, res) => {
+    try {
+        const positionCode = Number(req.body?.positionCode);
+        let documentId = req.body?.documentId != null ? Number(req.body.documentId) : null;
+        if (!documentId && req.body?.documentCode) {
+            const d = await ImsDocument.findOne({ where: { code: normCode(req.body.documentCode) } });
+            if (!d) return res.status(400).json({ success: false, message: "Unknown document code" });
+            documentId = d.id;
+        }
+        const systemCode = documentId ? null : clean(req.body?.systemCode, 6).toUpperCase() || null;
+        if (!(await HrJobPosition.findByPk(positionCode))) return res.status(400).json({ success: false, message: "Unknown job" });
+        if (documentId) {
+            if (!(await ImsDocument.findByPk(documentId))) return res.status(400).json({ success: false, message: "Unknown document" });
+        } else if (!systemCode || !(await ImsSystem.findByPk(systemCode))) {
+            return res.status(400).json({ success: false, message: "Choose a system or a document" });
+        }
+        const where = { positionCode, documentId, systemCode };
+        const [row, created] = await ImsJobLink.findOrCreate({ where, defaults: { ...where, createdByUserId: req.user.userId } });
+        res.status(created ? 201 : 200).json({ success: true, id: row.id, created });
+    } catch (err) {
+        console.error("❌ IMS JOB LINK ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to add the link" });
+    }
+});
+
+router.delete("/job-links/:id", authenticateToken, LINK_EDIT, blockGmWrites, async (req, res) => {
+    try {
+        const n = await ImsJobLink.destroy({ where: { id: Number(req.params.id) } });
+        if (!n) return res.status(404).json({ success: false, message: "Link not found" });
+        res.json({ success: true });
+    } catch (err) {
+        console.error("❌ IMS JOB LINK DELETE ERROR:", err);
+        res.status(500).json({ success: false, message: "Failed to remove the link" });
     }
 });
 
